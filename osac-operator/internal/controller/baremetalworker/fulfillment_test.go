@@ -246,56 +246,19 @@ func (f *fakeDiskImagesClient) Signal(
 	return nil, errors.New("not implemented")
 }
 
-// fakeBMICatalogItemsClient is a hand-written stub of privatev1.BareMetalInstanceCatalogItemsClient.
-type fakeBMICatalogItemsClient struct {
+type fakeComputeTypesClient struct {
+	privatev1.InstanceTypesClient
 	lastCtx context.Context
 	err     error
-	object  *privatev1.BareMetalInstanceCatalogItem
-	items   []*privatev1.BareMetalInstanceCatalogItem
+	object  *privatev1.InstanceType
 }
 
-func (f *fakeBMICatalogItemsClient) List(
-	ctx context.Context, _ *privatev1.BareMetalInstanceCatalogItemsListRequest, _ ...grpc.CallOption,
-) (*privatev1.BareMetalInstanceCatalogItemsListResponse, error) {
+func (f *fakeComputeTypesClient) Get(ctx context.Context, _ *privatev1.InstanceTypesGetRequest, _ ...grpc.CallOption) (*privatev1.InstanceTypesGetResponse, error) {
 	f.lastCtx = ctx
 	if f.err != nil {
 		return nil, f.err
 	}
-	return privatev1.BareMetalInstanceCatalogItemsListResponse_builder{Items: f.items}.Build(), nil
-}
-
-func (f *fakeBMICatalogItemsClient) Get(
-	context.Context, *privatev1.BareMetalInstanceCatalogItemsGetRequest, ...grpc.CallOption,
-) (*privatev1.BareMetalInstanceCatalogItemsGetResponse, error) {
-	return nil, errors.New("not implemented")
-}
-
-func (f *fakeBMICatalogItemsClient) Create(
-	ctx context.Context, _ *privatev1.BareMetalInstanceCatalogItemsCreateRequest, _ ...grpc.CallOption,
-) (*privatev1.BareMetalInstanceCatalogItemsCreateResponse, error) {
-	f.lastCtx = ctx
-	if f.err != nil {
-		return nil, f.err
-	}
-	return privatev1.BareMetalInstanceCatalogItemsCreateResponse_builder{Object: f.object}.Build(), nil
-}
-
-func (f *fakeBMICatalogItemsClient) Update(
-	context.Context, *privatev1.BareMetalInstanceCatalogItemsUpdateRequest, ...grpc.CallOption,
-) (*privatev1.BareMetalInstanceCatalogItemsUpdateResponse, error) {
-	return nil, errors.New("not implemented")
-}
-
-func (f *fakeBMICatalogItemsClient) Delete(
-	context.Context, *privatev1.BareMetalInstanceCatalogItemsDeleteRequest, ...grpc.CallOption,
-) (*privatev1.BareMetalInstanceCatalogItemsDeleteResponse, error) {
-	return nil, errors.New("not implemented")
-}
-
-func (f *fakeBMICatalogItemsClient) Signal(
-	context.Context, *privatev1.BareMetalInstanceCatalogItemsSignalRequest, ...grpc.CallOption,
-) (*privatev1.BareMetalInstanceCatalogItemsSignalResponse, error) {
-	return nil, errors.New("not implemented")
+	return privatev1.InstanceTypesGetResponse_builder{Object: f.object}.Build(), nil
 }
 
 // fakeBMITypesClient is a hand-written stub of privatev1.BareMetalInstanceTypesClient.
@@ -351,7 +314,7 @@ var _ = Describe("FulfillmentClient wrapper", func() {
 		cv            *fakeCVClient
 		clusters      *fakeClustersClient
 		diskImages    *fakeDiskImagesClient
-		catalogItems  *fakeBMICatalogItemsClient
+		computeTypes  *fakeComputeTypesClient
 		instanceTypes *fakeBMITypesClient
 		fc            FulfillmentClient
 		ctx           context.Context
@@ -362,9 +325,9 @@ var _ = Describe("FulfillmentClient wrapper", func() {
 		cv = &fakeCVClient{object: &privatev1.ClusterVersion{}}
 		clusters = &fakeClustersClient{object: &privatev1.Cluster{}}
 		diskImages = &fakeDiskImagesClient{object: &privatev1.DiskImage{}}
-		catalogItems = &fakeBMICatalogItemsClient{object: &privatev1.BareMetalInstanceCatalogItem{}}
+		computeTypes = &fakeComputeTypesClient{object: &privatev1.InstanceType{}}
 		instanceTypes = &fakeBMITypesClient{object: &privatev1.BareMetalInstanceType{}}
-		fc = NewFulfillmentClient(bmi, nil, cv, clusters, diskImages, catalogItems, instanceTypes)
+		fc = NewFulfillmentClient(bmi, nil, cv, clusters, diskImages, computeTypes, instanceTypes)
 		ctx = context.Background()
 	})
 
@@ -403,15 +366,10 @@ var _ = Describe("FulfillmentClient wrapper", func() {
 			Expect(err).ToNot(HaveOccurred())
 			expectCallDeadline(diskImages.lastCtx)
 		})
-		It("on CreateBareMetalInstanceCatalogItem", func() {
-			_, err := fc.CreateBareMetalInstanceCatalogItem(ctx, &privatev1.BareMetalInstanceCatalogItem{})
-			Expect(err).ToNot(HaveOccurred())
-			expectCallDeadline(catalogItems.lastCtx)
-		})
-		It("on ListBareMetalInstanceCatalogItems", func() {
-			_, err := fc.ListBareMetalInstanceCatalogItems(ctx, "")
-			Expect(err).ToNot(HaveOccurred())
-			expectCallDeadline(catalogItems.lastCtx)
+		It("on GetInstanceType", func() {
+			_, err := fc.GetInstanceType(ctx, "vm-small")
+			Expect(err).NotTo(HaveOccurred())
+			expectCallDeadline(computeTypes.lastCtx)
 		})
 		It("on GetBareMetalInstanceType", func() {
 			_, err := fc.GetBareMetalInstanceType(ctx, "bm-standard")
@@ -455,19 +413,7 @@ var _ = Describe("FulfillmentClient wrapper", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(got).To(BeIdenticalTo(want))
 		})
-		It("returns the created catalog item", func() {
-			want := &privatev1.BareMetalInstanceCatalogItem{}
-			catalogItems.object = want
-			got, err := fc.CreateBareMetalInstanceCatalogItem(ctx, &privatev1.BareMetalInstanceCatalogItem{})
-			Expect(err).ToNot(HaveOccurred())
-			Expect(got).To(BeIdenticalTo(want))
-		})
-		It("returns the listed catalog items", func() {
-			catalogItems.items = []*privatev1.BareMetalInstanceCatalogItem{{}, {}}
-			got, err := fc.ListBareMetalInstanceCatalogItems(ctx, "metadata.name=='x'")
-			Expect(err).ToNot(HaveOccurred())
-			Expect(got).To(HaveLen(2))
-		})
+
 		It("returns the instance type", func() {
 			want := &privatev1.BareMetalInstanceType{}
 			instanceTypes.object = want

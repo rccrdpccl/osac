@@ -18,7 +18,7 @@ import (
 // cleanupWorker retains the incarnation until both its old Agent and instance are
 // authoritatively absent. A successful Delete is pending, never completion.
 // Failed callers keep their disposition; retiring callers advance to Deleting.
-func (r *Reconciler) cleanupWorker(ctx context.Context, co *v1alpha1.ClusterOrder, w *v1alpha1.WorkerStatus) (bool, error) {
+func (r *workerRun) cleanupWorker(ctx context.Context, co *v1alpha1.ClusterOrder, w *v1alpha1.WorkerStatus) (bool, error) {
 	if err := r.checkCurrentCapacityPlan(ctx, co); err != nil {
 		return false, err
 	}
@@ -60,18 +60,18 @@ func (r *Reconciler) cleanupWorker(ctx context.Context, co *v1alpha1.ClusterOrde
 	if state.instance.deleting {
 		return false, nil
 	}
-	return false, r.instances(co).Delete(ctx, w.BareMetalInstance.ID)
+	return false, r.instances.Delete(ctx, w.BareMetalInstance.ID)
 }
 
 // ID-less reservations may hide an accepted Create with a lost response. Even
 // empty List is not proof of absence. Recover the exact owned name and persist
 // its ID at a separate boundary before making any external mutation.
-func (r *Reconciler) recoverCleanupBMI(ctx context.Context, co *v1alpha1.ClusterOrder, tenant string, w *v1alpha1.WorkerStatus) error {
+func (r *workerRun) recoverCleanupBMI(ctx context.Context, co *v1alpha1.ClusterOrder, tenant string, w *v1alpha1.WorkerStatus) error {
 	if w.BareMetalInstance.Name == "" {
 		return fmt.Errorf("worker %s has no recorded instance name", w.Name)
 	}
 	filter := fmt.Sprintf(`this.metadata.labels["%s"] == "%s"`, clusterOrderLabel, co.Name)
-	instances, err := r.instances(co).List(ctx, filter)
+	instances, err := r.instances.List(ctx, filter)
 	if err != nil {
 		return err
 	}

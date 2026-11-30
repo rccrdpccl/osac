@@ -38,7 +38,7 @@ var _ = It("recovers a failed reservation's identity before retrying", func() {
 	w.Phase = workerPhaseFailed
 	w.BareMetalInstance.ID = ""
 	Expect(r.Status().Update(context.Background(), co)).To(Succeed())
-	Expect(r.handleFailedWorkers(context.Background(), co)).To(Succeed())
+	Expect(metalRun(r).handleFailedWorkers(context.Background(), co)).To(Succeed())
 	got := co.Status.Workers[0] // Status().Update can replace the slice; do not assert through its old pointer.
 	Expect(got.BareMetalInstance.ID).To(Equal(fc.returned.GetId()), "failed reservation bypassed recovery: %+v deletes=%d", got, fc.deletes)
 	Expect(got.NextRetryTime).To(BeNil(), "failed reservation bypassed recovery: %+v deletes=%d", got, fc.deletes)
@@ -55,7 +55,7 @@ var _ = It("keeps the old BMI ID until authoritative absence is confirmed", func
 	w := co.Status.Workers[0]
 	fc.returned = ownedBMIFixture(co, w.BareMetalInstance.Name, w.BareMetalInstance.ID)
 	for range 2 {
-		Expect(r.handleFailedWorkers(context.Background(), co)).To(Succeed())
+		Expect(metalRun(r).handleFailedWorkers(context.Background(), co)).To(Succeed())
 		got := co.Status.Workers[0]
 		Expect(got.BareMetalInstance.ID).To(Equal(w.BareMetalInstance.ID), "released retry identity before absence: %+v", got)
 		Expect(got.AttemptCount).To(Equal(int32(0)), "released retry identity before absence: %+v", got)
@@ -63,14 +63,14 @@ var _ = It("keeps the old BMI ID until authoritative absence is confirmed", func
 	}
 	fc.returned = nil
 	base.getErr = status.Error(codes.NotFound, "confirmed archived")
-	Expect(r.handleFailedWorkers(context.Background(), co)).To(Succeed())
+	Expect(metalRun(r).handleFailedWorkers(context.Background(), co)).To(Succeed())
 	got := co.Status.Workers[0]
 	Expect(got.BareMetalInstance.ID).To(Equal(""), "retry checkpoint: %+v", got)
 	Expect(got.AttemptCount).To(Equal(int32(1)), "retry checkpoint: %+v", got)
 	Expect(got.NextRetryTime).NotTo(BeNil(), "retry checkpoint: %+v", got)
 	Expect(got.ReadySince).To(BeNil(), "retry checkpoint: %+v", got)
 	deadline := got.NextRetryTime.DeepCopy()
-	Expect(r.handleFailedWorkers(context.Background(), co)).To(Succeed())
+	Expect(metalRun(r).handleFailedWorkers(context.Background(), co)).To(Succeed())
 	Expect(co.Status.Workers[0].AttemptCount).To(Equal(int32(1)), "retry checkpoint scheduled twice")
 	Expect(co.Status.Workers[0].NextRetryTime.Equal(deadline)).To(BeTrue(), "retry checkpoint scheduled twice")
 })

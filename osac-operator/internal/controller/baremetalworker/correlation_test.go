@@ -293,7 +293,7 @@ var _ = Describe("BareMetalWorker direct ClusterOrder validation", func() {
 		r := &Reconciler{Client: k8sClient, apiReader: k8sClient}
 
 		_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: co.Name, Namespace: co.Namespace}})
-		Expect(err).To(MatchError(ContainSubstring("bareMetal.instanceType is required")))
+		Expect(err).To(MatchError(ContainSubstring("instanceType is required")))
 	})
 })
 

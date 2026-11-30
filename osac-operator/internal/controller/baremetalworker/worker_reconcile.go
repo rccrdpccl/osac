@@ -21,7 +21,7 @@ import (
 // binding, NodePool replicas and summary. Creation prerequisites never gate
 // existing-worker work: a wait or error from the create stage is merged into the
 // final scheduling decision instead.
-func (r *Reconciler) reconcileWorkers(ctx context.Context, co *v1alpha1.ClusterOrder, cluster *privatev1.Cluster) (ctrl.Result, error) {
+func (r *workerRun) reconcileWorkers(ctx context.Context, co *v1alpha1.ClusterOrder, cluster *privatev1.Cluster) (ctrl.Result, error) {
 	tenant := cluster.GetMetadata().GetTenant()
 	// One local observation supplies identity, ownership and early Agent phases.
 	observed, res, err := r.observeWorkerResources(ctx, co)
@@ -112,7 +112,7 @@ func workerBoundaryRequeue() ctrl.Result {
 	return ctrl.Result{RequeueAfter: time.Second}
 }
 
-func (r *Reconciler) finishWorkerConvergence(ctx context.Context, co *v1alpha1.ClusterOrder, observed *workerObservation) (ctrl.Result, error) {
+func (r *workerRun) finishWorkerConvergence(ctx context.Context, co *v1alpha1.ClusterOrder, observed *workerObservation) (ctrl.Result, error) {
 	// Earlier stages may have persisted status or annotations; patch from the
 	// successful writes' resource version instead of a stale snapshot.
 	if err := r.readAuthoritativeOrder(ctx, co); err != nil {

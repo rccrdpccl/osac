@@ -164,7 +164,7 @@ func r08CallCases(err error) []struct {
 			&fakeCVClient{err: err, object: &privatev1.ClusterVersion{}},
 			&fakeClustersClient{err: err, object: &privatev1.Cluster{}},
 			&fakeDiskImagesClient{err: err, object: &privatev1.DiskImage{}},
-			&fakeBMICatalogItemsClient{err: err, object: &privatev1.BareMetalInstanceCatalogItem{}},
+			&fakeComputeTypesClient{err: err, object: &privatev1.InstanceType{}},
 			&fakeBMITypesClient{err: err, object: &privatev1.BareMetalInstanceType{}},
 		)
 	}
@@ -183,12 +183,8 @@ func r08CallCases(err error) []struct {
 		{"GetClusterVersion", func() error { _, err := newClient().GetClusterVersion(ctx, "4.18.0"); return err }},
 		{"GetCluster", func() error { _, err := newClient().GetCluster(ctx, "cluster-uuid"); return err }},
 		{"GetDiskImage", func() error { _, err := newClient().GetDiskImage(ctx, "rhcos-4.18"); return err }},
-		{"CreateBareMetalInstanceCatalogItem", func() error {
-			_, err := newClient().CreateBareMetalInstanceCatalogItem(ctx, &privatev1.BareMetalInstanceCatalogItem{})
-			return err
-		}},
-		{"ListBareMetalInstanceCatalogItems", func() error {
-			_, err := newClient().ListBareMetalInstanceCatalogItems(ctx, "")
+		{"GetInstanceType", func() error {
+			_, err := newClient().GetInstanceType(ctx, "vm-small")
 			return err
 		}},
 		{"GetBareMetalInstanceType", func() error {
@@ -231,7 +227,7 @@ var _ = It("preserves failure evidence across an unrelated successful call", fun
 	clusters := &fakeClustersClient{object: &privatev1.Cluster{}}
 	c := NewFulfillmentClient(bmi, nil, &fakeCVClient{object: &privatev1.ClusterVersion{}}, clusters,
 		&fakeDiskImagesClient{object: &privatev1.DiskImage{}},
-		&fakeBMICatalogItemsClient{object: &privatev1.BareMetalInstanceCatalogItem{}},
+		&fakeComputeTypesClient{object: &privatev1.InstanceType{}},
 		&fakeBMITypesClient{object: &privatev1.BareMetalInstanceType{}})
 	ctx := context.Background()
 	if _, err := c.GetBareMetalInstance(ctx, "id"); !errors.Is(err, ErrFulfillmentServiceUnavailable) {

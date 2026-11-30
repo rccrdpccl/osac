@@ -56,7 +56,7 @@ func reconcileAgentStage(
 	}
 	projectReadySince(projected, time.Now())
 	r.observeAgentReadiness(context.Background(), co, workers, projected)
-	return r.reconcileObservedAgents(context.Background(), co, projected, o)
+	return metalRun(r).reconcileObservedAgents(context.Background(), co, projected, o)
 }
 
 func agentPhaseFixture(worker string, installed bool) *unstructured.Unstructured {

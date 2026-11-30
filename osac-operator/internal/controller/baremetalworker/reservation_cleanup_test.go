@@ -69,7 +69,7 @@ func reserveCleanupSlot(r *Reconciler, co *v1alpha1.ClusterOrder) {
 	ctx := context.Background()
 	co.Status.Workers = nil
 	Expect(r.Status().Update(ctx, co)).To(Succeed())
-	if added, err := r.reserveWorkerSlots(ctx, co); err != nil || !added {
+	if added, err := metalRun(r).reserveWorkerSlots(ctx, co); err != nil || !added {
 		Fail(fmt.Sprintf("reserve: added=%v err=%v", added, err))
 	}
 	Expect(r.apiReader.Get(ctx, client.ObjectKeyFromObject(co), co)).To(Succeed())
@@ -80,7 +80,7 @@ var _ = It("cancels a never-attempted reservation during deletion", func() {
 	ctx := context.Background()
 	co.Status.Workers = nil
 	Expect(r.Status().Update(ctx, co)).To(Succeed())
-	if added, err := r.reserveWorkerSlots(ctx, co); err != nil || !added {
+	if added, err := metalRun(r).reserveWorkerSlots(ctx, co); err != nil || !added {
 		Fail(fmt.Sprintf("reserve: added=%v err=%v", added, err))
 	}
 	key := client.ObjectKeyFromObject(co)
@@ -89,7 +89,7 @@ var _ = It("cancels a never-attempted reservation during deletion", func() {
 	// Re-read each durable boundary, just as a restarted reconciler would.
 	for range 3 {
 		Expect(r.apiReader.Get(ctx, key, co)).To(Succeed())
-		if _, err := r.handleClusterDeletion(ctx, co); err != nil {
+		if _, err := metalRun(r).handleClusterDeletion(ctx, co); err != nil {
 			Expect(err).NotTo(HaveOccurred())
 		}
 		if apierrors.IsNotFound(r.apiReader.Get(ctx, key, &v1alpha1.ClusterOrder{})) {
@@ -119,7 +119,7 @@ var _ = It("rejects a stale Create when cancellation wins the intent race", func
 		Expect(kube.Delete(ctx, latest)).To(Succeed())
 		for range 2 {
 			Expect(kube.Get(ctx, key, latest)).To(Succeed())
-			if _, err := cleanup.handleClusterDeletion(ctx, latest); err != nil {
+			if _, err := metalRun(&cleanup).handleClusterDeletion(ctx, latest); err != nil {
 				Expect(err).NotTo(HaveOccurred())
 			}
 		}
@@ -146,7 +146,7 @@ var _ = It("retains the reservation when Create intent wins the cancellation rac
 		Expect(kube.Delete(ctx, latest)).To(Succeed())
 		for range 2 {
 			Expect(kube.Get(ctx, key, latest)).To(Succeed())
-			if _, err := cleanup.handleClusterDeletion(ctx, latest); err != nil {
+			if _, err := metalRun(&cleanup).handleClusterDeletion(ctx, latest); err != nil {
 				Expect(err).NotTo(HaveOccurred())
 			}
 		}
@@ -160,7 +160,7 @@ var _ = It("retains the reservation when Create intent wins the cancellation rac
 	Expect(kube.Get(ctx, client.ObjectKeyFromObject(co), co)).To(Succeed())
 	fc.listed = fc.bmis
 	w := co.Status.Workers[0]
-	gone, err := cleanup.cleanupWorker(ctx, co, &w)
+	gone, err := metalRun(&cleanup).cleanupWorker(ctx, co, &w)
 	Expect(err).NotTo(HaveOccurred(), "lost identity not recovered: worker=%+v gone=%v err=%v", w, gone, err)
 	Expect(gone).To(BeFalse(), "lost identity not recovered: worker=%+v gone=%v err=%v", w, gone, err)
 	Expect(w.BareMetalInstance.ID).To(Equal(fc.bmis[0].GetId()), "lost identity not recovered: worker=%+v gone=%v err=%v", w, gone, err)
@@ -176,7 +176,7 @@ var _ = Describe("Conservative cleanup of ID-less workers", func() {
 			Expect(r.Status().Update(context.Background(), co)).To(Succeed())
 			w := co.Status.Workers[0]
 			for range 2 {
-				gone, err := r.cleanupWorker(context.Background(), co, &w)
+				gone, err := metalRun(r).cleanupWorker(context.Background(), co, &w)
 				Expect(err).To(HaveOccurred(), "empty List released unknown outcome: gone=%v err=%v worker=%+v", gone, err, w)
 				Expect(gone).To(BeFalse(), "empty List released unknown outcome: gone=%v err=%v worker=%+v", gone, err, w)
 				Expect(w.BareMetalInstance.ID).To(Equal(""), "empty List released unknown outcome: gone=%v err=%v worker=%+v", gone, err, w)
@@ -217,12 +217,12 @@ var _ = It("retains and recovers identity after a lost Create acknowledgement", 
 	Expect(w.BareMetalInstance.ID).To(Equal(""), "missing durable unknown outcome: %+v", w)
 	// Restart after a lost response; delayed visibility cannot authorize release.
 	for range 2 {
-		gone, err := r.cleanupWorker(ctx, co, &w)
+		gone, err := metalRun(r).cleanupWorker(ctx, co, &w)
 		Expect(err).To(HaveOccurred(), "delayed List released attempt: gone=%v err=%v", gone, err)
 		Expect(gone).To(BeFalse(), "delayed List released attempt: gone=%v err=%v", gone, err)
 	}
 	fc.listed = fc.bmis
-	gone, err := r.cleanupWorker(ctx, co, &w)
+	gone, err := metalRun(r).cleanupWorker(ctx, co, &w)
 	Expect(err).NotTo(HaveOccurred(), "owned recovery: gone=%v err=%v worker=%+v", gone, err, w)
 	Expect(gone).To(BeFalse(), "owned recovery: gone=%v err=%v worker=%+v", gone, err, w)
 	Expect(w.BareMetalInstance.ID).To(Equal(fc.bmis[0].GetId()), "owned recovery: gone=%v err=%v worker=%+v", gone, err, w)
@@ -245,7 +245,7 @@ var _ = It("resets Create authorization only after retry cleanup confirms absenc
 	co.Status.Workers[0].Phase = workerPhaseFailed
 	Expect(r.Status().Update(context.Background(), co)).To(Succeed())
 	fc.getErr = status.Error(codes.NotFound, "old incarnation gone")
-	Expect(r.handleFailedWorkers(context.Background(), co)).To(Succeed())
+	Expect(metalRun(r).handleFailedWorkers(context.Background(), co)).To(Succeed())
 	w := co.Status.Workers[0]
 	Expect(w.BMICreateState).To(Equal(v1alpha1.WorkerBMICreateStateReserved), "retry not safely reserved: %+v", w)
 	Expect(w.BareMetalInstance.ID).To(Equal(""), "retry not safely reserved: %+v", w)

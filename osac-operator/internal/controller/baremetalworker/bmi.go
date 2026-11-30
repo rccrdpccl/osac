@@ -58,12 +58,12 @@ func isDefinitiveCreateRejection(err error) bool {
 // Returns the instance, a non-zero result on unavailability backoff, or an error.
 // A successful create is not written back into the invocation's observation:
 // the caller persists the returned identity and the next invocation re-observes.
-func (r *Reconciler) ensureBMI(
+func (r *workerRun) ensureBMI(
 	ctx context.Context, co *v1alpha1.ClusterOrder, cluster *privatev1.Cluster, nodeSet v1alpha1.NodeRequest,
 	workerName string, image *privatev1.DiskImageReference, ignitionRaw, filter string,
 ) (*workerInstance, ctrl.Result, error) {
 	// The worker lives in its cluster's project and records its cluster in status.cluster.
-	created, err := r.instances(co).Create(ctx, co, cluster, nodeSet, workerName, image, ignitionRaw)
+	created, err := r.instances.Create(ctx, co, cluster, nodeSet, workerName, image, ignitionRaw)
 	if err == nil {
 		return created, ctrl.Result{}, nil
 	}
@@ -84,9 +84,9 @@ func (r *Reconciler) ensureBMI(
 }
 
 // findBMIByName re-lists worker instances and returns the one matching the given name.
-func (r *Reconciler) findBMIByName(ctx context.Context, co *v1alpha1.ClusterOrder, tenant, filter, name string) (*workerInstance, error) {
+func (r *workerRun) findBMIByName(ctx context.Context, co *v1alpha1.ClusterOrder, tenant, filter, name string) (*workerInstance, error) {
 	ctrllog.FromContext(ctx).Info("worker create returned AlreadyExists, re-listing", "name", name)
-	refreshed, err := r.instances(co).List(ctx, filter)
+	refreshed, err := r.instances.List(ctx, filter)
 	if err != nil {
 		return nil, fmt.Errorf("re-listing worker instances after AlreadyExists: %w", err)
 	}
@@ -99,7 +99,7 @@ func (r *Reconciler) findBMIByName(ctx context.Context, co *v1alpha1.ClusterOrde
 		// AlreadyExists is a recovery hint, not permission to adopt a stale
 		// List snapshot. Verify this incarnation's current ownership/liveness.
 		id := instance.GetId()
-		instance, err = r.instances(co).Get(ctx, id)
+		instance, err = r.instances.Get(ctx, id)
 		if err != nil {
 			return nil, fmt.Errorf("verifying recovered worker instance %s: %w", name, err)
 		}
@@ -183,24 +183,6 @@ func buildBMICreateRequest(
 	}.Build(), nil
 }
 
-func (r *Reconciler) resolveNodeSetInstanceType(
-	ctx context.Context, co *v1alpha1.ClusterOrder, instanceTypeName string,
-) (*privatev1.BareMetalInstanceType, ctrl.Result, error) {
-	it, err := r.fulfillment.GetBareMetalInstanceType(ctx, instanceTypeName)
-	if err != nil {
-		if status.Code(err) == codes.NotFound {
-			ctrllog.FromContext(ctx).Info("BareMetalInstanceType not found, requeuing", "instanceType", instanceTypeName)
-			return nil, ctrl.Result{RequeueAfter: infraEnvRequeueInterval}, nil
-		}
-		return nil, ctrl.Result{}, fmt.Errorf("getting BareMetalInstanceType %s: %w", instanceTypeName, err)
-	}
-	if it == nil {
-		ctrllog.FromContext(ctx).Info("BareMetalInstanceType is empty, requeuing", "instanceType", instanceTypeName)
-		return nil, ctrl.Result{RequeueAfter: infraEnvRequeueInterval}, nil
-	}
-	return it, ctrl.Result{}, nil
-}
-
 // checkBMIRecoveryCandidate applies only to creation/name recovery. Existing
 // recorded IDs and finalization still need to observe deleting resources.
 func checkBMIRecoveryCandidate(instance *workerInstance) error {
@@ -214,7 +196,7 @@ func checkBMIRecoveryCandidate(instance *workerInstance) error {
 // List omission requires one memoized authoritative Get. Unknown ownership is
 // an error, not the old independent best-effort existence probe's permission to
 // continue. Neither this lookup nor reconcileBMI persists status.
-func (r *Reconciler) verifyRecordedBMI(ctx context.Context, co *v1alpha1.ClusterOrder, tenant string, w v1alpha1.WorkerStatus, o *workerObservation) (bmiState, error) {
+func (r *workerRun) verifyRecordedBMI(ctx context.Context, co *v1alpha1.ClusterOrder, tenant string, w v1alpha1.WorkerStatus, o *workerObservation) (bmiState, error) {
 	if w.BareMetalInstance.ID == "" {
 		instance, err := o.exactOwnedName(co, tenant, w.BareMetalInstance.Name)
 		if err != nil {
@@ -227,7 +209,7 @@ func (r *Reconciler) verifyRecordedBMI(ctx context.Context, co *v1alpha1.Cluster
 		}
 		return bmiState{instance: instance}, nil
 	}
-	instance, err := o.getInstance(ctx, r.instances(co), w.BareMetalInstance.ID)
+	instance, err := o.getInstance(ctx, r.instances, w.BareMetalInstance.ID)
 	if status.Code(err) == codes.NotFound {
 		return bmiState{absent: true}, nil
 	}
@@ -265,8 +247,8 @@ func eligibleForBMIAbsence(w v1alpha1.WorkerStatus) bool {
 
 // Only a fresh Get NotFound proves recorded-incarnation absence. List omission,
 // deleting state, Delete success and lookup failures never release the identity.
-func (r *Reconciler) readCleanupBMI(ctx context.Context, co *v1alpha1.ClusterOrder, tenant string, w v1alpha1.WorkerStatus) (bmiState, error) {
-	instance, err := r.instances(co).Get(ctx, w.BareMetalInstance.ID)
+func (r *workerRun) readCleanupBMI(ctx context.Context, co *v1alpha1.ClusterOrder, tenant string, w v1alpha1.WorkerStatus) (bmiState, error) {
+	instance, err := r.instances.Get(ctx, w.BareMetalInstance.ID)
 	if status.Code(err) == codes.NotFound {
 		return bmiState{absent: true}, nil
 	}

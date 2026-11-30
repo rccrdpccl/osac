@@ -1,8 +1,11 @@
 // Copyright (c) 2026 Red Hat Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package baremetalworker reconciles ClusterOrder bare-metal NodeSets through
-// fulfillment BareMetalInstances and Assisted Service Agents.
+// Package baremetalworker reconciles ClusterOrder worker node sets. Each reconcile
+// validates that all sets use the same backend and binds one fulfillment client
+// to the invocation. It checks a BareMetalInstanceType and provisions a
+// BareMetalInstance, or checks an InstanceType and provisions a ComputeInstance.
+// Compute workers wait for Agent correlation until their service exposes MACs.
 //
 // The package follows responsibility-based controller organization: related
 // reconciliation methods and their helpers stay together in the same package.
@@ -23,10 +26,10 @@
 // stable order with no pending work relies on watches instead of a polling timer.
 // Allocation planning starts from the authoritative order, not a cached parent.
 // Finalizer addition, worker repair (including stale ignition), new reservations,
-// a failed worker's retry Delete and each completed BMI create are return
+// a failed worker's retry Delete and each completed worker create are return
 // boundaries with a bounded requeue. A retry Delete error ends capacity work
 // without changing its slot or attempting another action. Reservation persists all
-// missing names without creating; a later invocation creates at most one BMI
+// missing names without creating; a later invocation creates at most one instance
 // and persists its ID before returning. Other slots wait for a fresh invocation.
 // A no-op reservation/status helper is not progress and does not force a requeue.
 // A lost Create acknowledgement keeps the same reservation. A fresh invocation
@@ -52,8 +55,8 @@
 // Retry, scale-down and parent deletion share cleanup.go. Retirement intent is
 // persisted before external cleanup. Cleanup reads the complete Agent namespace
 // authoritatively, waits for owner-driven detach, deletes with UID/resourceVersion
-// preconditions, and waits for Agent removal before requesting BMI deletion.
-// Deleting metadata means wait; only BMI Get NotFound releases a recorded ID.
+// preconditions, and waits for Agent removal before requesting instance deletion.
+// Deleting metadata means wait; only the selected client's Get NotFound releases a recorded ID.
 // Failed callers then initialize one retry checkpoint; retiring callers remove
 // the exact slot. Unknown ID-less reservations recover by owned name or remain
 // blocked, including during finalization. Bound-worker remediation is not owned
@@ -66,7 +69,8 @@
 //     or boot artifact is consumed, stale-UID classification, and the create
 //     stage's discovery-ignition input. InfraEnvReady reports verified ignition
 //     evidence and is never a control gate; image.go resolves the disk image.
-//   - bmi.go handles BMI lookup, creation, request construction and deletion.
+//   - instance.go and compute.go implement the worker backend interface. bmi.go
+//     handles shared create/recovery and constructs bare-metal requests.
 //   - ownership.go validates authoritative tenant and resource identities.
 //   - agent.go handles Agent convergence, binding and registration timeouts.
 //   - correlation.go owns the strict Agent association result (established /
@@ -75,7 +79,7 @@
 //
 // Worker policy and persistence are grouped by lifecycle responsibility:
 //   - worker_observation.go owns the single invocation-local resource snapshot:
-//     it indexes scoped BMIs, memoizes recorded-ID fallback Gets (including
+//     it indexes scoped instances, memoizes recorded-ID fallback Gets (including
 //     unknown results), and projects identity/phase once; agent_observation.go
 //     interprets Agent snapshots. The snapshot is passed explicitly and is never
 //     repaired after a mutation: a create, delete or bind ends the invocation and
@@ -83,7 +87,7 @@
 //   - worker_capacity.go reserves durable slots and fulfills their capacity.
 //   - scaling.go selects retained/excess slots and initiates scale-down.
 //   - retry.go handles failed workers, backoff and healthy-history reset.
-//   - cleanup.go shares ownership-safe Agent/BMI cleanup evidence and actions.
+//   - cleanup.go shares ownership-safe Agent/instance cleanup evidence and actions.
 //   - worker_teardown.go persists retirement, confirms cleanup and finalizes.
 //   - worker_status.go owns one-shot optimistic status patches, conditions and
 //     aggregates; a conflict abandons the invocation instead of merging stale
@@ -141,7 +145,7 @@
 // condition-independent lookup (present/absent against every Ready state), owner
 // validation by namespace, controller kind, name and recorded incarnation UID,
 // scripted ignition outcomes (missing URL, invalid JSON, fetch failure, foreign
-// owner) that cannot authorize a BMI Create, and interruption safety for the
+// owner) that cannot authorize an instance Create, and interruption safety for the
 // stale-UID checkpoint: an interrupted classification write or a lost UID patch
 // preserves the recorded UID and re-emits no failure accounting on retry, while a
 // stable Ready order writes no status and fetches no ignition. R07-E1–E2 Envtest
@@ -186,7 +190,7 @@
 // cleanup clears the origin together with the old ID and ReadySince; the retry
 // checkpoint keeps its own NextRetryTime, and the replacement attempt persists a
 // fresh origin before its Create. Legacy workers are migrated once: a recorded
-// BMI contributes its creation timestamp when usable, otherwise a single
+// instance contributes its creation timestamp when usable, otherwise a single
 // observation-time origin is persisted with a compatibility diagnostic.
 // ReadySince is a continuous interval: entering Ready starts it, every demotion,
 // failure or cleanup transition clears it, and the healthy-history reset fires
@@ -206,11 +210,11 @@
 // parent-age timeout behavior and is not a guaranteed safe downgrade.
 //
 // R10 defines one intent-and-evidence count contract. Desired workers is the sum
-// of the positive bare-metal node counts in the order spec, so it is visible
+// of the positive worker node counts in the order spec, so it is visible
 // before any reservation exists and ignores journal length. Current counts
-// retained slots holding a verified BMI identity in an active phase; ready is its
+// retained slots holding a verified instance identity in an active phase; ready is its
 // Ready subset. Identity-less reservations, Failed, retiring, surplus and
-// non-bare-metal entries never count, and retention is partitioned per NodeSet,
+// unmanaged entries never count, and retention is partitioned per NodeSet,
 // so ready surplus in one set cannot mask another. updateWorkerStatus persists the
 // workers, counts and WorkersFailed condition together; writeSelectedWorker stays
 // a post-mutation identity write that defers the next summary to a fresh
@@ -221,7 +225,7 @@
 // spec, and no FulfillmentServiceUnavailable or WorkersFailed condition.
 //
 // Observation is not destructive authorization: List omission remains unknown
-// until an authoritative Get confirms absence, and each BMI deletion performs
+// until an authoritative Get confirms absence, and each instance deletion performs
 // a fresh ownership/existence check. Worker and Agent writes use one authoritative
 // snapshot plus one optimistic patch; conflicts return to controller-runtime for
 // a fresh invocation. Keep those boundaries explicit when adding helpers to any

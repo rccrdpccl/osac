@@ -86,7 +86,7 @@ func (r *Reconciler) rejectWorkerIdentity(co *v1alpha1.ClusterOrder, reason stri
 
 func checkWorkerBMI(co *v1alpha1.ClusterOrder, tenant, name string, instance *workerInstance) error {
 	if instance == nil || instance.GetId() == "" || instance.GetMetadata().GetTenant() != tenant ||
-		(co.UsesComputeWorkers() && instance.clusterID != co.Labels[clusterOrderIDLabel]) ||
+		(instance.clusterID != nil && *instance.clusterID != co.Labels[clusterOrderIDLabel]) ||
 		instance.GetMetadata().GetName() != name ||
 		instance.GetMetadata().GetAnnotations()["osac.openshift.io/owner-reference"] != "ClusterOrder/"+co.Name ||
 		instance.GetMetadata().GetLabels()[clusterOrderLabel] != co.Name {

@@ -95,7 +95,7 @@ func ComputeBackoff(category FailureCategory, attemptCount int32) time.Duration 
 // handleFailedWorkers cleans at most one recorded Failed incarnation. Retain
 // the old ID until Agent removal and BMI Get NotFound; initialize retry exactly
 // once at that transition. An ID-less retry checkpoint is not another failure.
-func (r *Reconciler) handleFailedWorkers(
+func (r *workerRun) handleFailedWorkers(
 	ctx context.Context, co *v1alpha1.ClusterOrder,
 ) error {
 	log := ctrllog.FromContext(ctx)
@@ -147,7 +147,7 @@ func hasFailedIncarnations(workers []v1alpha1.WorkerStatus) bool {
 // retryFailedWorker creates a replacement BMI for a failed worker whose retry is due.
 // Returns a non-zero result if the fulfillment service is unavailable. If the worker is not
 // eligible for retry, this is a no-op.
-func (r *Reconciler) retryFailedWorker(
+func (r *workerRun) retryFailedWorker(
 	ctx context.Context, co *v1alpha1.ClusterOrder, cluster *privatev1.Cluster,
 	nr *v1alpha1.NodeRequest, prev *v1alpha1.WorkerStatus,
 	image *privatev1.DiskImageReference, ignitionRaw, filter string,

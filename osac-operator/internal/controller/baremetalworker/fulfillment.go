@@ -42,35 +42,30 @@ const callTimeout = 30 * time.Second
 // FulfillmentServiceUnavailable condition and a bounded unavailable delay.
 var ErrFulfillmentServiceUnavailable = errors.New("fulfillment service unavailable")
 
-// FulfillmentClient is the narrow seam the bare-metal worker reconciler uses to talk to the
-// fulfillment-service private gRPC API. It is intentionally small so it can be faked in tests
-// without a running fulfillment-service.
+// Each adapter can call only its own typed worker and profile services.
+type computeFulfillment interface {
+	CreateComputeInstance(context.Context, *privatev1.ComputeInstance) (*privatev1.ComputeInstance, error)
+	GetComputeInstance(context.Context, string) (*privatev1.ComputeInstance, error)
+	ListComputeInstances(context.Context, string) ([]*privatev1.ComputeInstance, error)
+	DeleteComputeInstance(context.Context, string) error
+	GetInstanceType(context.Context, string) (*privatev1.InstanceType, error)
+}
+
+type bareMetalFulfillment interface {
+	CreateBareMetalInstance(context.Context, *privatev1.BareMetalInstance) (*privatev1.BareMetalInstance, error)
+	GetBareMetalInstance(context.Context, string) (*privatev1.BareMetalInstance, error)
+	ListBareMetalInstances(context.Context, string) ([]*privatev1.BareMetalInstance, error)
+	DeleteBareMetalInstance(context.Context, string) error
+	GetBareMetalInstanceType(context.Context, string) (*privatev1.BareMetalInstanceType, error)
+}
+
+// FulfillmentClient wraps the private API used by the worker controller.
 type FulfillmentClient interface {
-	CreateComputeInstance(ctx context.Context, obj *privatev1.ComputeInstance) (*privatev1.ComputeInstance, error)
-	GetComputeInstance(ctx context.Context, id string) (*privatev1.ComputeInstance, error)
-	ListComputeInstances(ctx context.Context, filter string) ([]*privatev1.ComputeInstance, error)
-	DeleteComputeInstance(ctx context.Context, id string) error
-	// CreateBareMetalInstance creates a BareMetalInstance and returns the created object.
-	CreateBareMetalInstance(ctx context.Context, obj *privatev1.BareMetalInstance) (*privatev1.BareMetalInstance, error)
-	// DeleteBareMetalInstance deletes the BareMetalInstance with the given id.
-	DeleteBareMetalInstance(ctx context.Context, id string) error
-	// GetBareMetalInstance returns the BareMetalInstance with the given id.
-	GetBareMetalInstance(ctx context.Context, id string) (*privatev1.BareMetalInstance, error)
-	// ListBareMetalInstances returns the BareMetalInstances matching the given CEL filter
-	// (empty filter returns all instances visible to the caller).
-	ListBareMetalInstances(ctx context.Context, filter string) ([]*privatev1.BareMetalInstance, error)
-	// GetClusterVersion returns the ClusterVersion with the given id.
-	GetClusterVersion(ctx context.Context, id string) (*privatev1.ClusterVersion, error)
-	// GetCluster returns the Cluster with the given id.
-	GetCluster(ctx context.Context, id string) (*privatev1.Cluster, error)
-	// GetDiskImage returns the DiskImage with the given id.
-	GetDiskImage(ctx context.Context, id string) (*privatev1.DiskImage, error)
-	// CreateBareMetalInstanceCatalogItem creates a BareMetalInstanceCatalogItem and returns the created object.
-	CreateBareMetalInstanceCatalogItem(ctx context.Context, obj *privatev1.BareMetalInstanceCatalogItem) (*privatev1.BareMetalInstanceCatalogItem, error)
-	// ListBareMetalInstanceCatalogItems returns the BareMetalInstanceCatalogItems matching the given CEL filter.
-	ListBareMetalInstanceCatalogItems(ctx context.Context, filter string) ([]*privatev1.BareMetalInstanceCatalogItem, error)
-	// GetBareMetalInstanceType returns the BareMetalInstanceType with the given id (or name).
-	GetBareMetalInstanceType(ctx context.Context, id string) (*privatev1.BareMetalInstanceType, error)
+	computeFulfillment
+	bareMetalFulfillment
+	GetClusterVersion(context.Context, string) (*privatev1.ClusterVersion, error)
+	GetCluster(context.Context, string) (*privatev1.Cluster, error)
+	GetDiskImage(context.Context, string) (*privatev1.DiskImage, error)
 }
 
 // fulfillmentClient is the production FulfillmentClient. It wraps the generated gRPC clients
@@ -82,7 +77,7 @@ type fulfillmentClient struct {
 	versions      privatev1.ClusterVersionsClient
 	clusters      privatev1.ClustersClient
 	diskImages    privatev1.DiskImagesClient
-	catalogItems  privatev1.BareMetalInstanceCatalogItemsClient
+	computeTypes  privatev1.InstanceTypesClient
 	instanceTypes privatev1.BareMetalInstanceTypesClient
 }
 
@@ -93,12 +88,12 @@ func NewFulfillmentClient(
 	versions privatev1.ClusterVersionsClient,
 	clusters privatev1.ClustersClient,
 	diskImages privatev1.DiskImagesClient,
-	catalogItems privatev1.BareMetalInstanceCatalogItemsClient,
+	computeTypes privatev1.InstanceTypesClient,
 	instanceTypes privatev1.BareMetalInstanceTypesClient,
 ) FulfillmentClient {
 	return &fulfillmentClient{
 		bmis: bmis, compute: compute, versions: versions, clusters: clusters, diskImages: diskImages,
-		catalogItems: catalogItems, instanceTypes: instanceTypes,
+		computeTypes: computeTypes, instanceTypes: instanceTypes,
 	}
 }
 
@@ -111,7 +106,7 @@ func NewFulfillmentClientFromConn(conn grpc.ClientConnInterface) FulfillmentClie
 		privatev1.NewClusterVersionsClient(conn),
 		privatev1.NewClustersClient(conn),
 		privatev1.NewDiskImagesClient(conn),
-		privatev1.NewBareMetalInstanceCatalogItemsClient(conn),
+		privatev1.NewInstanceTypesClient(conn),
 		privatev1.NewBareMetalInstanceTypesClient(conn),
 	)
 }
@@ -296,37 +291,16 @@ func (c *fulfillmentClient) GetDiskImage(ctx context.Context, id string) (*priva
 	return out, err
 }
 
-func (c *fulfillmentClient) CreateBareMetalInstanceCatalogItem(
-	ctx context.Context,
-	obj *privatev1.BareMetalInstanceCatalogItem,
-) (*privatev1.BareMetalInstanceCatalogItem, error) {
-	var out *privatev1.BareMetalInstanceCatalogItem
+func (c *fulfillmentClient) GetInstanceType(
+	ctx context.Context, id string,
+) (*privatev1.InstanceType, error) {
+	var out *privatev1.InstanceType
 	err := c.call(ctx, func(ctx context.Context) error {
-		resp, err := c.catalogItems.Create(ctx, privatev1.BareMetalInstanceCatalogItemsCreateRequest_builder{Object: obj}.Build())
+		resp, err := c.computeTypes.Get(ctx, privatev1.InstanceTypesGetRequest_builder{Id: id}.Build())
 		if err != nil {
 			return err
 		}
 		out = resp.GetObject()
-		return nil
-	})
-	return out, err
-}
-
-func (c *fulfillmentClient) ListBareMetalInstanceCatalogItems(
-	ctx context.Context,
-	filter string,
-) ([]*privatev1.BareMetalInstanceCatalogItem, error) {
-	var out []*privatev1.BareMetalInstanceCatalogItem
-	err := c.call(ctx, func(ctx context.Context) error {
-		req := privatev1.BareMetalInstanceCatalogItemsListRequest_builder{}
-		if filter != "" {
-			req.Filter = &filter
-		}
-		resp, err := c.catalogItems.List(ctx, req.Build())
-		if err != nil {
-			return err
-		}
-		out = resp.GetItems()
 		return nil
 	})
 	return out, err

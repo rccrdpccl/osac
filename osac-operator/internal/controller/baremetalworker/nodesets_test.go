@@ -93,6 +93,15 @@ func (f *nodeSetClient) CreateBareMetalInstance(ctx context.Context, bmi *privat
 	return bmi, nil
 }
 
+// Direct stage tests enter an invocation already bound to their bare-metal fixture.
+func metalRun(r *Reconciler) *workerRun {
+	return &workerRun{Reconciler: r, instances: bareMetalStrategy{r.fulfillment}}
+}
+
+func newWorkerStatus(nodeSet, instanceType, name, resourceID, phase string) v1alpha1.WorkerStatus {
+	return newInstanceWorkerStatus(workerKindBMI, nodeSet, instanceType, name, resourceID, phase)
+}
+
 func nodeSetHarness(name string, requests ...v1alpha1.NodeRequest) (*Reconciler, *nodeSetClient, *v1alpha1.ClusterOrder) {
 	GinkgoHelper()
 	scheme := runtime.NewScheme()
@@ -137,11 +146,11 @@ func capacityObservation(fc FulfillmentClient) *workerObservation {
 func runWorkerCapacityStage(r *Reconciler, co *v1alpha1.ClusterOrder) (ctrl.Result, error) {
 	GinkgoHelper()
 	observed := capacityObservation(r.fulfillment)
-	res, err := r.reconcileWorkerLifecycle(context.Background(), co, "tenant")
+	res, err := metalRun(r).reconcileWorkerLifecycle(context.Background(), co, "tenant")
 	if err != nil || !res.IsZero() {
 		return res, err
 	}
-	_, res, err = r.reconcileDueWorkerCapacity(context.Background(), co,
+	_, res, err = metalRun(r).reconcileDueWorkerCapacity(context.Background(), co,
 		authoritativeTestCluster(context.Background(), r, co), workerCreationInputs{}, observed)
 	return res, err
 }
@@ -185,7 +194,7 @@ var _ = Describe("Bare-metal NodeSet validation", func() {
 			requests: []v1alpha1.NodeRequest{
 				{}, {NodeSet: "compute", BareMetal: &v1alpha1.BareMetalNodeSpec{}},
 			},
-			wantErr: "spec.nodeRequests[1].bareMetal.instanceType is required",
+			wantErr: "spec.nodeRequests[1].instanceType is required",
 		},
 		{
 			name:     "missing BM nodeset",
@@ -210,6 +219,54 @@ var _ = Describe("Bare-metal NodeSet validation", func() {
 			Expect(err.Error()).To(Equal(tt.wantErr), "validation error = %v, want %q", err, tt.wantErr)
 		})
 	}
+})
+
+var _ = Describe("worker backend selection at reconcile entry", func() {
+	bm := nodeRequest("metal", 1)
+	vm := v1alpha1.NodeRequest{NodeSet: "vm", NumberOfNodes: 1, ComputeInstance: &v1alpha1.ComputeNodeSpec{InstanceType: "small"}}
+	both := bm
+	both.ComputeInstance = vm.ComputeInstance
+	for _, tc := range []struct {
+		name   string
+		orders []v1alpha1.NodeRequest
+		err    string
+	}{
+		{"metal then VM", []v1alpha1.NodeRequest{bm, vm}, "mixed worker backends"},
+		{"VM then metal", []v1alpha1.NodeRequest{vm, bm}, "mixed worker backends"},
+		{"a set selecting both", []v1alpha1.NodeRequest{both}, "exactly one worker backend"},
+		{"a set missing its backend", []v1alpha1.NodeRequest{bm, {NodeSet: "unknown"}}, "mixed worker backends"},
+	} {
+		It("rejects "+tc.name+" before any fulfillment call or finalizer", func() {
+			r, _, co := nodeSetHarness("bad-sets", tc.orders...)
+			r.fulfillment = nil // Any attempted provider call would fail the test.
+			_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(co)})
+			Expect(err).To(MatchError(ContainSubstring(tc.err)))
+			Expect(r.Get(context.Background(), client.ObjectKeyFromObject(co), co)).To(Succeed())
+			Expect(co.Finalizers).To(BeEmpty())
+			Expect(co.Status.Workers).To(BeEmpty())
+		})
+	}
+	It("abandons the invocation if a refresh would change its backend", func() {
+		r, _, co := nodeSetHarness("backend-changed", bm)
+		fs, err := r.newFSClient(co)
+		Expect(err).NotTo(HaveOccurred())
+		run := workerRun{Reconciler: r, instances: fs}
+		changed := co.DeepCopy()
+		changed.Spec.NodeRequests = []v1alpha1.NodeRequest{vm}
+		Expect(r.Update(context.Background(), changed)).To(Succeed())
+		Expect(run.readAuthoritativeOrder(context.Background(), co)).To(MatchError(errWorkerObservationChanged))
+		Expect(run.instances.Kind()).To(Equal(workerKindBMI))
+		Expect(co.Spec.NodeRequests[0]).To(Equal(bm))
+	})
+
+	It("rejects a journal for a different service", func() {
+		r, _, co := nodeSetHarness("wrong-journal", vm)
+		co.Status.Workers = []v1alpha1.WorkerStatus{newWorkerStatus("vm", "small", "old", "id", workerPhaseWaitingForAgent)}
+		Expect(r.Status().Update(context.Background(), co)).To(Succeed())
+		r.fulfillment = nil
+		_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(co)})
+		Expect(err).To(MatchError(ContainSubstring("differs from its order")))
+	})
 })
 
 var _ = It("ignores ClusterOrders without bare-metal requests", func() {
@@ -317,7 +374,7 @@ var _ = It("uses the recorded BMI name rather than the worker name for recovery"
 			Annotations: map[string]string{"osac.openshift.io/owner-reference": "ClusterOrder/" + co.Name},
 		}.Build(),
 	}.Build()}
-	if _, err := r.reserveWorkerSlots(context.Background(), co); err != nil {
+	if _, err := metalRun(r).reserveWorkerSlots(context.Background(), co); err != nil {
 		Expect(err).NotTo(HaveOccurred())
 	}
 	if err := runDeletionBMIStage(context.Background(), r, co); !errors.Is(err, errWorkerObservationChanged) {
@@ -334,12 +391,12 @@ var _ = It("uses the recorded BMI name rather than the worker name for recovery"
 var _ = It("rejects a stale NodeSet snapshot rather than rebasing it", func() {
 	r, _, co := nodeSetHarness("stale-order", nodeRequest("standard", 2))
 	stale := co.DeepCopy()
-	if _, err := r.reserveWorkerSlots(context.Background(), co); err != nil {
+	if _, err := metalRun(r).reserveWorkerSlots(context.Background(), co); err != nil {
 		Expect(err).NotTo(HaveOccurred())
 	}
 	latest := &v1alpha1.ClusterOrder{}
 	Expect(r.Get(context.Background(), client.ObjectKeyFromObject(co), latest)).To(Succeed())
-	if _, err := r.reserveWorkerSlots(context.Background(), stale); !errors.Is(err, errWorkerObservationChanged) {
+	if _, err := metalRun(r).reserveWorkerSlots(context.Background(), stale); !errors.Is(err, errWorkerObservationChanged) {
 		Fail(fmt.Sprintf("error=%v, want stale-observation interruption", err))
 	}
 	Expect(latest.Status.Workers).To(HaveLen(2), "unexpected reservations after stale conflict: latest=%+v stale=%+v", latest.Status.Workers, stale.Status.Workers)
@@ -507,7 +564,7 @@ var _ = It("allocates missing worker slots from the capacity plan", func() {
 		}},
 	}
 	before := co.DeepCopy()
-	Expect(allocateMissingWorkerSlots(co)).To(Succeed())
+	Expect(allocateMissingWorkerSlots(co, workerKindBMI)).To(Succeed())
 	Expect(co.Status.Workers).To(HaveLen(len(before.Status.Workers)+1), "allocated %d slots, want 1", len(co.Status.Workers)-len(before.Status.Workers))
 	Expect(co.Status.Workers[:len(before.Status.Workers)]).To(Equal(before.Status.Workers), "allocation changed existing worker identities or lifecycle state")
 	reserved := co.Status.Workers[len(before.Status.Workers)]
@@ -521,7 +578,7 @@ var _ = It("allocates missing worker slots from the capacity plan", func() {
 	Expect(plan.missingByNodeSet["batch"]).To(Equal(0), "incorrect post-allocation plan: %+v", plan)
 	assertWorkerSlotNames("excess", plan.excess, []string{"compute-deleting", "batch-failed"})
 	after := co.DeepCopy()
-	Expect(allocateMissingWorkerSlots(co)).To(Succeed())
+	Expect(allocateMissingWorkerSlots(co, workerKindBMI)).To(Succeed())
 	Expect(co).To(Equal(after), "repeated allocation changed reserved slots")
 })
 
@@ -542,7 +599,7 @@ var _ = It("retains healthy older workers during NodeSet scale-down", func() {
 var _ = It("reuses the NodeSet reservation after an interrupted Create", func() {
 	r, fc, co := nodeSetHarness("order", nodeRequest("standard", 1))
 	fc.failCreate = true
-	if _, err := r.reserveWorkerSlots(context.Background(), co); err != nil {
+	if _, err := metalRun(r).reserveWorkerSlots(context.Background(), co); err != nil {
 		Expect(err).NotTo(HaveOccurred())
 	}
 	Expect(r.apiReader.Get(context.Background(), client.ObjectKeyFromObject(co), co)).To(Succeed())

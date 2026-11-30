@@ -80,6 +80,20 @@ func newWorkerFulfillmentStub() *workerFulfillmentStub {
 
 // VM RPCs for the worker envtest. Keep this separate from fc.bmis so looking
 // up a VM through the bare-metal service can never pass the lifecycle test.
+type computeWorkerTypeStub struct {
+	privatev1.InstanceTypesClient
+	profile *privatev1.InstanceType
+	ids     []string
+}
+
+func (f *computeWorkerTypeStub) Get(_ context.Context, req *privatev1.InstanceTypesGetRequest, _ ...grpc.CallOption) (*privatev1.InstanceTypesGetResponse, error) {
+	f.ids = append(f.ids, req.GetId())
+	if f.profile == nil || req.GetId() != f.profile.GetId() {
+		return nil, status.Error(codes.NotFound, "VM type not found")
+	}
+	return privatev1.InstanceTypesGetResponse_builder{Object: f.profile}.Build(), nil
+}
+
 type computeWorkerStub struct {
 	privatev1.ComputeInstancesClient
 	vm      *privatev1.ComputeInstance

@@ -60,7 +60,7 @@ var _ = Describe("teardown uses one fresh owned read without inventing absence",
 			}
 			observed := indexWorkerBMIs(nil)
 			observed.agents = &unstructured.UnstructuredList{}
-			kept := r.reconcileTeardownWorkers(context.Background(), co, []v1alpha1.WorkerStatus{w})
+			kept := metalRun(r).reconcileTeardownWorkers(context.Background(), co, []v1alpha1.WorkerStatus{w})
 			wantDeletes := 0
 			if state == "present" {
 				wantDeletes = 1
@@ -101,7 +101,7 @@ var _ = It("retains the finalizer when another writer appends a worker", func() 
 	r.Client = c
 	o := indexWorkerBMIs(nil)
 	o.agents = &unstructured.UnstructuredList{}
-	res, err := r.handleClusterDeletion(context.Background(), co)
+	res, err := metalRun(r).handleClusterDeletion(context.Background(), co)
 	Expect(apierrors.IsConflict(err)).To(BeTrue(), "result=%+v err=%v, want one-shot conflict", res, err)
 	Expect(res.IsZero()).To(BeTrue(), "result=%+v err=%v, want one-shot conflict", res, err)
 	latest := co.DeepCopy()
@@ -152,7 +152,7 @@ var _ = Describe("Worker retention when cleanup evidence is unknown", func() {
 			}
 			o := indexWorkerBMIs(nil)
 			o.agents = &unstructured.UnstructuredList{}
-			kept := r.reconcileTeardownWorkers(context.Background(), co, []v1alpha1.WorkerStatus{w})
+			kept := metalRun(r).reconcileTeardownWorkers(context.Background(), co, []v1alpha1.WorkerStatus{w})
 			Expect(kept).To(HaveLen(1), "unknown released: workers=%+v deletes=%d", kept, fc.deletes)
 			Expect(kept[0].BareMetalInstance).To(Equal(w.BareMetalInstance), "unknown released: workers=%+v deletes=%d", kept, fc.deletes)
 			Expect(fc.deletes).To(Equal(0), "unknown released: workers=%+v deletes=%d", kept, fc.deletes)
@@ -164,7 +164,7 @@ var _ = It("avoids another Agent List for teardown during stable convergence", f
 	r, _, co := workerReadHarness()
 	c := &agentListCountingClient{Client: r.Client}
 	r.Client = c
-	_, err := r.reconcileWorkerTeardown(context.Background(), co)
+	_, err := metalRun(r).reconcileWorkerTeardown(context.Background(), co)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(c.agentLists).To(BeZero(), "unnecessary teardown Agent lists=%d", c.agentLists)
 })

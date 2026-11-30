@@ -48,9 +48,8 @@ const (
 	bmWorkerFinalizer         = "osac.openshift.io/baremetalworker-finalizer"
 )
 
-// Reconciler is the bare-metal worker reconciler (BareMetalWorkerReconciler). It watches
-// ClusterOrder resources with bare-metal node sets, ensures a cluster-specific InfraEnv exists,
-// creates BMIs, correlates registered Agents by MAC, and converges NodePool replicas.
+// Reconciler watches ClusterOrders and converges workers, Agents and NodePools.
+// All backend-specific fulfillment operations belong to the selected workerRun.
 type Reconciler struct {
 	client.Client
 	apiReader             client.Reader
@@ -112,8 +111,7 @@ func (r *Reconciler) SetSecretsClient(client SecretsClient) {
 // +kubebuilder:rbac:groups=agent-install.openshift.io,resources=agents,verbs=get;list;watch;patch;delete
 // +kubebuilder:rbac:groups=hypershift.openshift.io,resources=nodepools,verbs=get;list;watch;patch;update
 
-// Reconcile ensures the InfraEnv for a bare-metal ClusterOrder exists, creates BMIs, correlates
-// registered Agents by MAC, and converges NodePool replicas.
+// Reconcile binds one instance client to the order before normal or deletion work.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	co := &v1alpha1.ClusterOrder{}
 	if err := r.apiReader.Get(ctx, req.NamespacedName, co); err != nil {
@@ -122,25 +120,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if co.DeletionTimestamp.IsZero() && co.Annotations[managementStateAnnotation] == managementStateUnmanaged {
 		return ctrl.Result{}, nil
 	}
-	// Never use NotFound from the wrong service as evidence a worker is gone.
-	for _, nr := range co.Spec.NodeRequests {
-		if nr.ComputeInstance != nil && nr.BareMetal != nil || (nr.ComputeInstance != nil) != co.UsesComputeWorkers() {
-			return ctrl.Result{}, fmt.Errorf("mixed worker backends are not supported")
-		}
+	instanceFsClient, err := r.newFSClient(co)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
-	for _, worker := range co.Status.Workers {
-		if isWorkerKind(worker.Kind) && (worker.Kind == workerKindCompute) != co.UsesComputeWorkers() {
-			return ctrl.Result{}, fmt.Errorf("worker %q backend differs from its order", worker.Name)
-		}
-	}
+	run := workerRun{Reconciler: r, instances: instanceFsClient}
 	if !co.DeletionTimestamp.IsZero() {
-		res, err := r.handleVerifiedClusterDeletion(ctx, co)
+		res, err := run.handleVerifiedClusterDeletion(ctx, co)
 		if err != nil {
 			return r.handleFulfillmentError(ctx, co, err)
 		}
 		return res, nil
 	}
-	if !co.HasWorkerNodeSet() {
+	if instanceFsClient == nil {
 		return ctrl.Result{}, nil
 	}
 	if err := validateBareMetalNodeSets(co); err != nil {
@@ -162,7 +154,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return workerBoundaryRequeue(), nil
 	}
 
-	res, err := r.reconcileWorkers(ctx, co, cluster)
+	res, err := run.reconcileWorkers(ctx, co, cluster)
 	if errors.Is(err, errWorkerObservationChanged) {
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}

@@ -13,22 +13,32 @@ import (
 
 const workerKindCompute = "ComputeInstance"
 
-type computeStrategy struct{ fulfillment FulfillmentClient }
+type computeStrategy struct{ fulfillment computeFulfillment }
+
+func (computeStrategy) Kind() string                 { return workerKindCompute }
+func (computeStrategy) CreateRejectedReason() string { return "ComputeInstanceCreateRejected" }
+
+func (s computeStrategy) CheckInstanceType(ctx context.Context, _ *v1alpha1.ClusterOrder, cluster *privatev1.Cluster, nr v1alpha1.NodeRequest) (bool, error) {
+	ref := cluster.GetSpec().GetNodeSets()[nr.NodeSet].GetComputeInstanceType()
+	if ref.GetId() == "" || ref.GetName() != nr.ComputeInstance.InstanceType {
+		return false, fmt.Errorf("node set %q does not match the cluster's compute instance type", nr.NodeSet)
+	}
+	it, err := s.fulfillment.GetInstanceType(ctx, ref.GetId())
+	return it != nil, err
+}
 
 func observeCompute(vm *privatev1.ComputeInstance) *workerInstance {
+	parent := vm.GetStatus().GetCluster().GetId()
 	return &workerInstance{
 		instanceResource: vm,
 		deleting:         vm.GetMetadata().GetDeletionTimestamp() != nil || vm.GetStatus().GetState() == privatev1.ComputeInstanceState_COMPUTE_INSTANCE_STATE_DELETING,
-		clusterID:        vm.GetStatus().GetCluster().GetId(),
+		clusterID:        &parent,
 		// No MACs until ComputeInstance exposes them. Never guess an Agent.
 	}
 }
 
 func (s computeStrategy) Create(ctx context.Context, co *v1alpha1.ClusterOrder, cluster *privatev1.Cluster, nr v1alpha1.NodeRequest, name string, image *privatev1.DiskImageReference, ignition string) (*workerInstance, error) {
 	ref := cluster.GetSpec().GetNodeSets()[nr.NodeSet].GetComputeInstanceType()
-	if ref.GetId() == "" || ref.GetName() != nr.WorkerInstanceType() {
-		return nil, fmt.Errorf("node set %q does not match the cluster's compute instance type", nr.NodeSet)
-	}
 	spec := privatev1.ComputeInstanceSpec_builder{
 		Template: privatev1.ComputeInstanceTemplateReference_builder{
 			Id: "osac.templates.ocp_virt_vm", Tenant: sharedTenant, Shared: true,

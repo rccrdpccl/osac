@@ -47,12 +47,12 @@ var agentGVK = schema.GroupVersionKind{
 // never re-derives phases from the Agent list, and after a bind or delete it
 // leaves further observation to the next explicit invocation. Status persistence
 // remains in the caller.
-func (r *Reconciler) reconcileObservedAgents(
+func (r *workerRun) reconcileObservedAgents(
 	ctx context.Context, co *v1alpha1.ClusterOrder, workers []v1alpha1.WorkerStatus, o *workerObservation,
 ) ([]v1alpha1.WorkerStatus, ctrl.Result, error) {
 	workers = append([]v1alpha1.WorkerStatus(nil), workers...)
 	if o.agents != nil {
-		resolve := r.workerMACResolver(r.instances(co), o)
+		resolve := r.workerMACResolver(r.instances, o)
 		if _, err := r.matchAndBindAgents(ctx, co, o.agents, workers, resolve); err != nil {
 			return nil, ctrl.Result{}, err
 		}

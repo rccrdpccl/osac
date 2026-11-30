@@ -26,13 +26,18 @@ const (
 	teardownRequeueInterval          = 30 * time.Second
 )
 
-func (r *Reconciler) handleVerifiedClusterDeletion(ctx context.Context, co *v1alpha1.ClusterOrder) (ctrl.Result, error) {
+func (r *workerRun) handleVerifiedClusterDeletion(ctx context.Context, co *v1alpha1.ClusterOrder) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(co, bmWorkerFinalizer) {
 		return ctrl.Result{}, nil
 	}
 	tenant, err := r.authoritativeWorkerTenant(ctx, co)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	// An empty deleting order can release its finalizer without listing any
+	// provider. A journaled worker would have required a backend at selection.
+	if r.instances == nil {
+		return r.handleClusterDeletion(ctx, co)
 	}
 	observed, res, err := r.observeWorkerResources(ctx, co)
 	if err != nil || !res.IsZero() {
@@ -51,7 +56,7 @@ func (r *Reconciler) handleVerifiedClusterDeletion(ctx context.Context, co *v1al
 	return r.handleClusterDeletion(ctx, co)
 }
 
-func (r *Reconciler) handleClusterDeletion(ctx context.Context, co *v1alpha1.ClusterOrder) (ctrl.Result, error) {
+func (r *workerRun) handleClusterDeletion(ctx context.Context, co *v1alpha1.ClusterOrder) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(co, bmWorkerFinalizer) {
 		return ctrl.Result{}, nil
 	}
@@ -119,7 +124,7 @@ func (r *Reconciler) handleClusterDeletion(ctx context.Context, co *v1alpha1.Clu
 // reconcileWorkerTeardown persists shared cleanup progress and summaries. Its
 // boolean marks a return boundary (including pending cleanup), not a status
 // change. Never continue Agent convergence from a possibly mutated snapshot.
-func (r *Reconciler) reconcileWorkerTeardown(ctx context.Context, co *v1alpha1.ClusterOrder) (bool, error) {
+func (r *workerRun) reconcileWorkerTeardown(ctx context.Context, co *v1alpha1.ClusterOrder) (bool, error) {
 	if !hasTeardownWorkers(co.Status.Workers) {
 		return false, nil
 	}
@@ -133,7 +138,7 @@ func (r *Reconciler) reconcileWorkerTeardown(ctx context.Context, co *v1alpha1.C
 // reconcileTeardownWorkers obtains fresh cleanup evidence and handles each
 // worker's Unbinding -> Deleting transition in order. A Delete request never
 // counts as confirmed BMI absence. Persistence is the caller's named boundary.
-func (r *Reconciler) reconcileTeardownWorkers(ctx context.Context, co *v1alpha1.ClusterOrder, workers []v1alpha1.WorkerStatus) []v1alpha1.WorkerStatus {
+func (r *workerRun) reconcileTeardownWorkers(ctx context.Context, co *v1alpha1.ClusterOrder, workers []v1alpha1.WorkerStatus) []v1alpha1.WorkerStatus {
 	var kept []v1alpha1.WorkerStatus
 	for _, w := range workers {
 		switch w.Phase {
@@ -151,7 +156,7 @@ func (r *Reconciler) reconcileTeardownWorkers(ctx context.Context, co *v1alpha1.
 			kept = append(kept, w)
 			continue
 		}
-		r.recorder.Eventf(co, nil, corev1.EventTypeNormal, eventReasonWorkerDeleted, "ConfirmDeletion", "worker %s removed after Agent and BMI %s deletion confirmed", w.Name, w.BareMetalInstance.ID)
+		r.recorder.Eventf(co, nil, corev1.EventTypeNormal, eventReasonWorkerDeleted, "ConfirmDeletion", "worker %s removed after Agent and %s %s deletion confirmed", w.Name, w.Kind, w.BareMetalInstance.ID)
 	}
 	return kept
 }

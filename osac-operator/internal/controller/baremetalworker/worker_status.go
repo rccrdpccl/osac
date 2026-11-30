@@ -81,6 +81,12 @@ func (r *Reconciler) readAuthoritativeOrder(ctx context.Context, co *v1alpha1.Cl
 	if err := reader.Get(ctx, client.ObjectKeyFromObject(co), latest); err != nil {
 		return err
 	}
+	// Do not adopt a different plan while an invocation is bound to a worker
+	// service. A fresh reconcile will validate and select its own backend.
+	if !sameWorkerOrder(co, latest) || !reflect.DeepEqual(co.Spec.NodeRequests, latest.Spec.NodeRequests) ||
+		!workerSlicesEqual(co.Status.Workers, latest.Status.Workers) {
+		return errWorkerObservationChanged
+	}
 	*co = *latest
 	return nil
 }
@@ -281,13 +287,13 @@ func FormatWorkersFailed(workers []v1alpha1.WorkerStatus) string {
 	return strings.Join(parts, "; ")
 }
 
-func newWorkerStatus(nodeSet, instanceType, name, resourceID, phase string) v1alpha1.WorkerStatus {
+func newInstanceWorkerStatus(kind, nodeSet, instanceType, name, resourceID, phase string) v1alpha1.WorkerStatus {
 	now := metav1.Now()
 	return v1alpha1.WorkerStatus{
 		NodeSet:           nodeSet,
 		InstanceType:      instanceType,
 		Name:              name,
-		Kind:              workerKindBMI,
+		Kind:              kind,
 		BareMetalInstance: v1alpha1.BareMetalInstanceReference{Name: name, ID: resourceID},
 		Phase:             phase,
 		CreationTimestamp: now,

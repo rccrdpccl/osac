@@ -93,7 +93,7 @@ var _ = It("returns after persisting reservations before issuing Create", func()
 
 var _ = It("issues at most one Create per invocation", func() {
 	r, fc, co := nodeSetHarness("r01-create", nodeRequest("standard", 2))
-	if _, err := r.reserveWorkerSlots(context.Background(), co); err != nil {
+	if _, err := metalRun(r).reserveWorkerSlots(context.Background(), co); err != nil {
 		Expect(err).NotTo(HaveOccurred())
 	}
 	// Capacity consumes the same durable snapshot the observation was built from.
@@ -111,7 +111,7 @@ var _ = It("issues at most one Create per invocation", func() {
 var _ = It("rejects a stale cached order instead of creating duplicate workers", func() {
 	r, fc, co := nodeSetHarness("r01-stale", nodeRequest("standard", 2))
 	stale := co.DeepCopy()
-	if _, err := r.reserveWorkerSlots(context.Background(), co); err != nil {
+	if _, err := metalRun(r).reserveWorkerSlots(context.Background(), co); err != nil {
 		Expect(err).NotTo(HaveOccurred())
 	}
 	Expect(r.apiReader.Get(context.Background(), client.ObjectKeyFromObject(co), co)).To(Succeed())
@@ -211,7 +211,7 @@ var _ = Describe("Capacity actions reject concurrent spec or slot changes", func
 	for _, mutation := range []string{"spec", "deletion", "reference", "failed", "appended", "tenant", "replacement"} {
 		It(mutation, func() {
 			r, fc, co := nodeSetHarness("guard-capacity", nodeRequest("standard", 1))
-			if _, err := r.reserveWorkerSlots(context.Background(), co); err != nil {
+			if _, err := metalRun(r).reserveWorkerSlots(context.Background(), co); err != nil {
 				Expect(err).NotTo(HaveOccurred())
 			}
 			provider := &capacityMutationClient{nodeSetClient: fc}
@@ -252,7 +252,7 @@ var _ = Describe("Capacity actions reject concurrent spec or slot changes", func
 })
 var _ = It("preserves an appended slot while persisting Create and stops the next action", func() {
 	r, fc, co := nodeSetHarness("append-after-create", nodeRequest("standard", 2))
-	if _, err := r.reserveWorkerSlots(context.Background(), co); err != nil {
+	if _, err := metalRun(r).reserveWorkerSlots(context.Background(), co); err != nil {
 		Expect(err).NotTo(HaveOccurred())
 	}
 	Expect(r.apiReader.Get(context.Background(), client.ObjectKeyFromObject(co), co)).To(Succeed())
@@ -278,7 +278,7 @@ var _ = It("rejects reservations for a replacement ClusterOrder", func() {
 	r, _, co := nodeSetHarness("replacement-order", nodeRequest("standard", 1))
 	stale := co.DeepCopy()
 	stale.UID = "old-uid"
-	if _, err := r.reserveWorkerSlots(context.Background(), stale); !errors.Is(err, errWorkerObservationChanged) {
+	if _, err := metalRun(r).reserveWorkerSlots(context.Background(), stale); !errors.Is(err, errWorkerObservationChanged) {
 		Fail(fmt.Sprintf("error=%v, want identity guard", err))
 	}
 	Expect(r.Get(context.Background(), client.ObjectKeyFromObject(co), co)).To(Succeed())
@@ -288,10 +288,10 @@ var _ = It("stops capacity actions after a foreign reference is added concurrent
 	r, fc, co := workerReadHarness()
 	initial := co.DeepCopy()
 	fc.listed = []*privatev1.BareMetalInstance{ownedBMIFixture(co, "recorded-bmi", "recorded-id")}
-	observed, res, err := r.observeWorkerResources(context.Background(), co)
+	observed, res, err := metalRun(r).observeWorkerResources(context.Background(), co)
 	Expect(err).NotTo(HaveOccurred(), "observe=%+v %v", res, err)
 	Expect(res.IsZero()).To(BeTrue(), "observe=%+v %v", res, err)
-	if _, err := r.observeExistingWorkers(context.Background(), co, "tenant", observed); err != nil {
+	if _, err := metalRun(r).observeExistingWorkers(context.Background(), co, "tenant", observed); err != nil {
 		Expect(err).NotTo(HaveOccurred())
 	}
 	foreign := ownedBMIFixture(co, "foreign-bmi", "foreign-id")
@@ -300,7 +300,7 @@ var _ = It("stops capacity actions after a foreign reference is added concurrent
 	mutateCapacityOrder(r, co, func(latest *v1alpha1.ClusterOrder) {
 		latest.Status.Workers = append(latest.Status.Workers, v1alpha1.WorkerStatus{Name: "foreign", Kind: workerKindBMI, NodeSet: "standard", Phase: workerPhaseReady, BareMetalInstance: v1alpha1.BareMetalInstanceReference{Name: "foreign-bmi", ID: "foreign-id"}, CreationTimestamp: metav1.Now()})
 	})
-	if _, err := r.reconcileDueWorkerCreation(context.Background(), initial,
+	if _, err := metalRun(r).reconcileDueWorkerCreation(context.Background(), initial,
 		authoritativeTestCluster(context.Background(), r, co), workerCreationInputs{}, observed); err == nil {
 		Fail("unverified refreshed reference permitted capacity actions")
 	}

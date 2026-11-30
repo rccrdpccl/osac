@@ -47,7 +47,7 @@ func indexWorkerInstances(instances []*workerInstance) *workerObservation {
 	return o
 }
 
-func (o *workerObservation) getInstance(ctx context.Context, backend instanceBackend, id string) (*workerInstance, error) {
+func (o *workerObservation) getInstance(ctx context.Context, backend instanceFSClient, id string) (*workerInstance, error) {
 	if instance, ok := o.byID[id]; ok {
 		return instance, nil
 	}
@@ -74,9 +74,9 @@ func (o *workerObservation) exactOwnedName(co *v1alpha1.ClusterOrder, tenant, na
 	return instance, nil
 }
 
-func (r *Reconciler) observeWorkerResources(ctx context.Context, co *v1alpha1.ClusterOrder) (*workerObservation, ctrl.Result, error) {
+func (r *workerRun) observeWorkerResources(ctx context.Context, co *v1alpha1.ClusterOrder) (*workerObservation, ctrl.Result, error) {
 	filter := fmt.Sprintf(`this.metadata.labels["%s"] == "%s"`, clusterOrderLabel, co.Name)
-	instances, err := r.instances(co).List(ctx, filter)
+	instances, err := r.instances.List(ctx, filter)
 	if err != nil {
 		return nil, ctrl.Result{}, fmt.Errorf("observing worker instances: %w", err)
 	}
@@ -85,7 +85,7 @@ func (r *Reconciler) observeWorkerResources(ctx context.Context, co *v1alpha1.Cl
 	return o, ctrl.Result{}, err
 }
 
-func (r *Reconciler) workerMACResolver(backend instanceBackend, o *workerObservation) MACResolver {
+func (r *Reconciler) workerMACResolver(backend instanceFSClient, o *workerObservation) MACResolver {
 	if r.macResolver != nil {
 		return r.macResolver
 	}
@@ -103,7 +103,7 @@ func (r *Reconciler) workerMACResolver(backend instanceBackend, o *workerObserva
 // states, then combines identity repair and quiet early Agent projection in one pass.
 // The returned slice is a complete replacement calculated from co's authoritative
 // invocation snapshot; it is never merged into a newer status object.
-func (r *Reconciler) observeExistingWorkers(ctx context.Context, co *v1alpha1.ClusterOrder, tenant string, o *workerObservation) ([]v1alpha1.WorkerStatus, error) {
+func (r *workerRun) observeExistingWorkers(ctx context.Context, co *v1alpha1.ClusterOrder, tenant string, o *workerObservation) ([]v1alpha1.WorkerStatus, error) {
 	if err := validateWorkerBMIReferences(co); err != nil {
 		return nil, err
 	}
@@ -177,7 +177,7 @@ func attemptOrigin(instance *workerInstance, now time.Time) (metav1.Time, bool) 
 // observeDeletionWorkers recovers names in every lifecycle state, verifies all
 // recorded IDs, and changes only identity. It never resets history, projects
 // Agent phases, reserves capacity or provisions resources.
-func (r *Reconciler) observeDeletionWorkers(ctx context.Context, co *v1alpha1.ClusterOrder, tenant string, o *workerObservation) ([]v1alpha1.WorkerStatus, error) {
+func (r *workerRun) observeDeletionWorkers(ctx context.Context, co *v1alpha1.ClusterOrder, tenant string, o *workerObservation) ([]v1alpha1.WorkerStatus, error) {
 	if err := validateWorkerBMIReferences(co); err != nil {
 		return nil, err
 	}

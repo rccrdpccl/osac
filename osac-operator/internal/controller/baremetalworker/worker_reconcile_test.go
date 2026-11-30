@@ -257,7 +257,7 @@ var _ = Describe("Early Agent observation rejects concurrent worker state change
 			agents := &unstructured.UnstructuredList{Items: []unstructured.Unstructured{*agentFixture}}
 			observed := indexWorkerBMIs([]*privatev1.BareMetalInstance{ownedBMIFixture(co, "recorded-bmi", "id")})
 			observed.agents = agents
-			workers, err := r.observeExistingWorkers(context.Background(), co, "tenant", observed)
+			workers, err := metalRun(r).observeExistingWorkers(context.Background(), co, "tenant", observed)
 			Expect(err).NotTo(HaveOccurred())
 			err = r.updateWorkerStatus(context.Background(), co, workers)
 			Expect(apierrors.IsConflict(err)).To(BeTrue(), "error=%v, want one-shot conflict", err)
@@ -324,10 +324,10 @@ var _ = It("projects worker phases once per invocation", func() {
 	fc.listed = []*privatev1.BareMetalInstance{ownedBMIFixture(co, "recorded-bmi", "recorded-id")}
 	calls := 0
 	r.SetMACResolver(func(context.Context, string) []string { calls++; return nil })
-	observed, res, err := r.observeWorkerResources(context.Background(), co)
+	observed, res, err := metalRun(r).observeWorkerResources(context.Background(), co)
 	Expect(err).NotTo(HaveOccurred(), "observation: %+v %v", res, err)
 	Expect(res.IsZero()).To(BeTrue(), "observation: %+v %v", res, err)
-	workers, err := r.observeExistingWorkers(context.Background(), co, "tenant", observed)
+	workers, err := metalRun(r).observeExistingWorkers(context.Background(), co, "tenant", observed)
 	Expect(err).NotTo(HaveOccurred())
 	if !workerSlicesEqual(co.Status.Workers, workers) {
 		if err := r.updateWorkerStatus(context.Background(), co, workers); err != nil {
@@ -335,7 +335,7 @@ var _ = It("projects worker phases once per invocation", func() {
 		}
 		Expect(r.apiReader.Get(context.Background(), client.ObjectKeyFromObject(co), co)).To(Succeed())
 	}
-	_, _, err = r.reconcileObservedAgents(context.Background(), co, co.Status.Workers, observed)
+	_, _, err = metalRun(r).reconcileObservedAgents(context.Background(), co, co.Status.Workers, observed)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(calls).To(Equal(1), "phase MAC resolutions=%d, want exactly one projection", calls)
 })
@@ -378,11 +378,11 @@ var _ = It("caches unknown evidence from the fallback BMI Get", func() {
 	fc.getErr = status.Error(codes.Internal, "unknown ownership")
 	o := indexWorkerBMIs(nil)
 	o.agents = &unstructured.UnstructuredList{}
-	if _, err := r.observeExistingWorkers(context.Background(), co, "tenant", o); err == nil {
+	if _, err := metalRun(r).observeExistingWorkers(context.Background(), co, "tenant", o); err == nil {
 		Fail("unknown ownership permitted convergence")
 	}
 	r.macResolver = nil
-	resolve := r.workerMACResolver(r.instances(co), o)
+	resolve := r.workerMACResolver(bareMetalStrategy{r.fulfillment}, o)
 	for range 3 {
 		if got := resolve(context.Background(), "missing"); len(got) != 0 {
 			Fail("unknown evidence produced MACs")

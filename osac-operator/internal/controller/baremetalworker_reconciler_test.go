@@ -515,7 +515,8 @@ var _ = Describe("BareMetalWorkerReconciler direct shared worker template", Labe
 
 	It("creates and removes a compute worker without using BMI services", func() {
 		vm := &computeWorkerStub{}
-		fc.FulfillmentClient = baremetalworker.NewFulfillmentClient(nil, vm, nil, nil, nil, nil, nil)
+		types := &computeWorkerTypeStub{}
+		fc.FulfillmentClient = baremetalworker.NewFulfillmentClient(nil, vm, nil, nil, nil, types, nil)
 		co := newBareMetalClusterOrder("vm-worker-lifecycle")
 		nr := &co.Spec.NodeRequests[0]
 		nr.BareMetal = nil
@@ -523,10 +524,16 @@ var _ = Describe("BareMetalWorkerReconciler direct shared worker template", Labe
 		create(co)
 		cluster, err := fc.GetCluster(ctx, "ci-cluster")
 		Expect(err).NotTo(HaveOccurred())
-		ref := privatev1.InstanceTypeReference_builder{Id: "vm-small", Name: "vm-small", Tenant: "shared"}.Build()
+		ref := privatev1.InstanceTypeReference_builder{Id: "vm-profile-id", Name: "vm-small", Tenant: "shared"}.Build()
 		cluster.GetSpec().SetNodeSets(map[string]*privatev1.ClusterNodeSet{nr.NodeSet: privatev1.ClusterNodeSet_builder{ComputeInstanceType: ref}.Build()})
 		fc.AddCluster(cluster)
 		makeInfraEnvReady(co.Name)
+		// The profile reference alone does not prove the VM type is available.
+		_, err = runReconcile(co.Name)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(vm.creates).To(BeZero(), "a missing VM instance type must hold creation")
+		Expect(types.ids).To(ContainElement(ref.GetId()))
+		types.profile = privatev1.InstanceType_builder{Id: ref.GetId()}.Build()
 
 		for range 2 {
 			_, err := runReconcile(co.Name)
@@ -541,7 +548,7 @@ var _ = Describe("BareMetalWorkerReconciler direct shared worker template", Labe
 			}
 		}
 		Expect(createdEvent).To(ContainSubstring("ComputeInstance " + vm.vm.GetId()))
-		Expect(vm.vm.GetSpec().GetInstanceType().GetId()).To(Equal("vm-small"))
+		Expect(vm.vm.GetSpec().GetInstanceType().GetId()).To(Equal(ref.GetId()))
 		Expect(vm.vm.GetSpec().GetDiskImage().GetId()).To(Equal("ci-disk-image"))
 		Expect(vm.vm.GetSpec().GetUserDataSource().GetInline()).NotTo(BeEmpty())
 		Expect(vm.vm.GetMetadata().GetTenant()).To(Equal("tenant1"))

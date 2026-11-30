@@ -48,8 +48,14 @@ func TestListWorkerInstancesWithSameID(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			co := &v1alpha1.ClusterOrder{}
-			co.Spec.NodeRequests = []v1alpha1.NodeRequest{tc.request}
-			items, err := r.instances(co).List(t.Context(), "")
+			first, second := tc.request, tc.request
+			first.NodeSet, second.NodeSet = "workers", "extra-workers"
+			co.Spec.NodeRequests = []v1alpha1.NodeRequest{first, second}
+			fs, err := r.newFSClient(co)
+			if err != nil {
+				t.Fatal(err)
+			}
+			items, err := fs.List(t.Context(), "")
 			if err != nil {
 				t.Fatal(err)
 			}

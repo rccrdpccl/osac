@@ -11,6 +11,9 @@ import (
 	"reflect"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -37,7 +40,7 @@ const eventReasonBMICreateRejected = "BMICreateRejected"
 // provider cleanup is not a global gate: it is reported through the final
 // scheduling decision so teardown, Agent binding and NodePool replicas still
 // converge.
-func (r *Reconciler) reconcileWorkerLifecycle(
+func (r *workerRun) reconcileWorkerLifecycle(
 	ctx context.Context, co *v1alpha1.ClusterOrder, tenant string,
 ) (ctrl.Result, error) {
 	// The observation belongs to the original snapshot and must not absorb new
@@ -133,7 +136,7 @@ func (r *Reconciler) resolveWorkerCreationInputs(
 // stable order never fetches discovery ignition or resolves disk images on an
 // unrelated event. A prerequisite wait/error is reported without created so the
 // caller can still converge teardown, Agents and NodePool replicas.
-func (r *Reconciler) reconcileWorkerCreation(
+func (r *workerRun) reconcileWorkerCreation(
 	ctx context.Context, co *v1alpha1.ClusterOrder, cluster *privatev1.Cluster, observed *workerObservation, infra infraEnvEvidence,
 ) (bool, ctrl.Result, error) {
 	if _, prev := selectDueSlot(co, time.Now()); prev == nil && !workerCreationDue(co) {
@@ -196,7 +199,7 @@ func workerCreationDue(co *v1alpha1.ClusterOrder) bool {
 // reconcileDueWorkerCapacity reserves missing slots and then creates at most one
 // selected slot using already resolved inputs. A durable reservation is itself a
 // status mutation, so it ends the invocation before any external create.
-func (r *Reconciler) reconcileDueWorkerCapacity(
+func (r *workerRun) reconcileDueWorkerCapacity(
 	ctx context.Context, co *v1alpha1.ClusterOrder, cluster *privatev1.Cluster,
 	inputs workerCreationInputs, observed *workerObservation,
 ) (bool, ctrl.Result, error) {
@@ -219,7 +222,7 @@ func (r *Reconciler) reconcileDueWorkerCapacity(
 // reconcileDueWorkerCreation selects the due slot and creates it with already
 // resolved inputs. Without a due slot it only revalidates the capacity plan and
 // clears a recovered fulfillment-service condition.
-func (r *Reconciler) reconcileDueWorkerCreation(
+func (r *workerRun) reconcileDueWorkerCreation(
 	ctx context.Context, co *v1alpha1.ClusterOrder, cluster *privatev1.Cluster,
 	inputs workerCreationInputs, observed *workerObservation,
 ) (ctrl.Result, error) {
@@ -264,22 +267,19 @@ func selectDueSlot(co *v1alpha1.ClusterOrder, now time.Time) (*v1alpha1.NodeRequ
 // createSelectedWorker performs the single durable create/retry for an already
 // selected slot and persists its identity before returning. It is the only stage
 // that consumes image and ignition bytes.
-func (r *Reconciler) createSelectedWorker(
+func (r *workerRun) createSelectedWorker(
 	ctx context.Context, co *v1alpha1.ClusterOrder, cluster *privatev1.Cluster,
 	nr *v1alpha1.NodeRequest, prev *v1alpha1.WorkerStatus,
 	inputs workerCreationInputs, observed *workerObservation,
 ) (ctrl.Result, error) {
+	ready, err := r.instances.CheckInstanceType(ctx, co, cluster, *nr)
+	if status.Code(err) == codes.NotFound || (err == nil && !ready) {
+		return ctrl.Result{RequeueAfter: infraEnvRequeueInterval}, nil
+	}
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("checking %s type %q: %w", r.instances.Kind(), nr.WorkerInstanceType(), err)
+	}
 	var res ctrl.Result
-	var err error
-	if nr.IsBareMetal() {
-		_, res, err = r.resolveNodeSetInstanceType(ctx, co, nr.WorkerInstanceType())
-		if err != nil || !res.IsZero() {
-			return res, err
-		}
-	}
-	if na := co.Spec.NetworkAttachment; na != nil && na.SubnetRef != "" && nr.IsBareMetal() && nr.FabricInterface == "" {
-		return ctrl.Result{}, fmt.Errorf("node request %q has no stored fabric interface for network attachment", nr.NodeSet)
-	}
 	filter := fmt.Sprintf(`this.metadata.labels["%s"] == "%s"`, clusterOrderLabel, co.Name)
 	if err := r.checkCurrentCapacityPlan(ctx, co); err != nil {
 		return ctrl.Result{}, err
@@ -371,7 +371,7 @@ func (r *Reconciler) recordBMICreateAttempt(ctx context.Context, co *v1alpha1.Cl
 // stale resourceVersion; target drift or object replacement fails atomically.
 // No post-Create read or local retry rebases the completed RPC's evidence.
 // The warning event and failure metric follow only a verified response.
-func (r *Reconciler) recordBMICreateRejection(
+func (r *workerRun) recordBMICreateRejection(
 	ctx context.Context, co *v1alpha1.ClusterOrder, worker *v1alpha1.WorkerStatus, createErr error,
 ) error {
 	latest := co.DeepCopy()
@@ -385,7 +385,8 @@ func (r *Reconciler) recordBMICreateRejection(
 	if co.UID == "" || index < 0 || !reflect.DeepEqual(latest.Status.Workers[index], *worker) {
 		return errWorkerObservationChanged
 	}
-	setBMICreateRejectionCheckpoint(&latest.Status.Workers[index], createErr)
+	reason := r.instances.CreateRejectedReason()
+	setBMICreateRejectionCheckpoint(&latest.Status.Workers[index], reason, createErr)
 	if err := r.patchBMICreateRejection(ctx, latest, index, worker); err != nil {
 		return err
 	}
@@ -395,26 +396,26 @@ func (r *Reconciler) recordBMICreateRejection(
 	persisted := workerByName(latest.Status.Workers, worker.Name)
 	if persisted == nil || persisted.Phase != workerPhaseFailed ||
 		persisted.BMICreateState != v1alpha1.WorkerBMICreateStateReserved ||
-		persisted.LastFailureReason != eventReasonBMICreateRejected {
+		persisted.LastFailureReason != reason {
 		return fmt.Errorf("instance Create rejection was not persisted for worker %s", worker.Name)
 	}
 	*co = *latest
 	*worker = *persisted
 	observeProvisioningFailure(tenantOf(co), *persisted)
-	r.recorder.Eventf(co, nil, corev1.EventTypeWarning, eventReasonBMICreateRejected, "CreateWorker",
+	r.recorder.Eventf(co, nil, corev1.EventTypeWarning, reason, "CreateWorker",
 		"worker %s: %s create rejected: %s", worker.Name, worker.Kind, createErr)
 	return nil
 }
 
 // setBMICreateRejectionCheckpoint re-arms only the rejected reservation, leaving
 // attempt history intact for handleFailedWorkers to count and schedule retries.
-func setBMICreateRejectionCheckpoint(worker *v1alpha1.WorkerStatus, createErr error) {
+func setBMICreateRejectionCheckpoint(worker *v1alpha1.WorkerStatus, reason string, createErr error) {
 	now := metav1.Now()
 	worker.Phase = workerPhaseFailed
 	worker.BMICreateState = v1alpha1.WorkerBMICreateStateReserved
 	worker.NextRetryTime = nil
 	worker.ReadySince = nil
-	worker.LastFailureReason = eventReasonBMICreateRejected
+	worker.LastFailureReason = reason
 	worker.LastFailureMessage = createErr.Error()
 	worker.LastFailureTime = &now
 }
@@ -459,7 +460,7 @@ func (r *Reconciler) writeSelectedWorker(ctx context.Context, co *v1alpha1.Clust
 // reserveWorkerSlots allocates opaque names in authoritative status before any
 // external create. added reports actual additions in the successful patch, not
 // whether a no-op helper was called or another invocation's slots were refreshed.
-func (r *Reconciler) reserveWorkerSlots(ctx context.Context, co *v1alpha1.ClusterOrder) (bool, error) {
+func (r *workerRun) reserveWorkerSlots(ctx context.Context, co *v1alpha1.ClusterOrder) (bool, error) {
 	if err := r.checkCurrentCapacityPlan(ctx, co); err != nil {
 		return false, err
 	}
@@ -468,7 +469,7 @@ func (r *Reconciler) reserveWorkerSlots(ctx context.Context, co *v1alpha1.Cluste
 	}
 	next := co.DeepCopy()
 	before := len(next.Status.Workers)
-	if err := allocateMissingWorkerSlots(next); err != nil {
+	if err := allocateMissingWorkerSlots(next, r.instances.Kind()); err != nil {
 		return false, err
 	}
 	if len(next.Status.Workers) == before {
@@ -482,7 +483,7 @@ func (r *Reconciler) reserveWorkerSlots(ctx context.Context, co *v1alpha1.Cluste
 
 // allocateMissingWorkerSlots fills gaps in each NodeSet's desired capacity in status.
 // The caller must persist these reservations before creating any external resources.
-func allocateMissingWorkerSlots(co *v1alpha1.ClusterOrder) error {
+func allocateMissingWorkerSlots(co *v1alpha1.ClusterOrder, kind string) error {
 	if err := validateWorkerBMIReferences(co); err != nil {
 		return err
 	}
@@ -495,8 +496,7 @@ func allocateMissingWorkerSlots(co *v1alpha1.ClusterOrder) error {
 			name := uuid.NewString()
 			// newWorkerStatus seeds the attempt origin, so the reservation write
 			// records the registration clock before any external Create.
-			worker := newWorkerStatus(nr.NodeSet, nr.WorkerInstanceType(), name, "", workerPhaseProvisioning)
-			worker.Kind = workerKindForRequest(nr)
+			worker := newInstanceWorkerStatus(kind, nr.NodeSet, nr.WorkerInstanceType(), name, "", workerPhaseProvisioning)
 			worker.BMICreateState = v1alpha1.WorkerBMICreateStateReserved
 			co.Status.Workers = append(co.Status.Workers, worker)
 		}
@@ -507,7 +507,7 @@ func allocateMissingWorkerSlots(co *v1alpha1.ClusterOrder) error {
 // ensureWorkerInstance resumes the persisted name, including after a lost Create
 // acknowledgement. Ownership and ambiguity checks use the canonical observation
 // index instead of duplicating a second name view.
-func (r *Reconciler) ensureWorkerInstance(
+func (r *workerRun) ensureWorkerInstance(
 	ctx context.Context, co *v1alpha1.ClusterOrder, cluster *privatev1.Cluster,
 	nr *v1alpha1.NodeRequest, workerName string,
 	observed *workerObservation,
@@ -532,7 +532,7 @@ func (r *Reconciler) ensureWorkerInstance(
 	}
 	log.Info("created worker instance", "name", workerName, "id", instance.GetId())
 	r.recorder.Eventf(co, nil, corev1.EventTypeNormal, eventReasonWorkerCreated, "CreateWorker",
-		"worker %s: %s %s created", workerName, workerKindForRequest(*nr), instance.GetId())
+		"worker %s: %s %s created", workerName, r.instances.Kind(), instance.GetId())
 	return instance, ctrl.Result{}, nil
 }
 
@@ -543,7 +543,7 @@ func validateBareMetalNodeSets(co *v1alpha1.ClusterOrder) error {
 			continue
 		}
 		if request.WorkerInstanceType() == "" {
-			return fmt.Errorf("spec.nodeRequests[%d].bareMetal.instanceType is required", i)
+			return fmt.Errorf("spec.nodeRequests[%d].instanceType is required", i)
 		}
 		if request.NodeSet == "" || seen[request.NodeSet] {
 			return fmt.Errorf("spec.nodeRequests[%d].nodeSet must be nonempty and unique", i)

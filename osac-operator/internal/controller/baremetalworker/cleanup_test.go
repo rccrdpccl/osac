@@ -48,18 +48,18 @@ var _ = It("retains the BMI identity after a lost Delete acknowledgement", func(
 	Expect(r.Status().Update(context.Background(), co)).To(Succeed())
 	w := co.Status.Workers[0]
 	fc.returned = ownedBMIFixture(co, w.BareMetalInstance.Name, w.BareMetalInstance.ID)
-	if err := r.handleFailedWorkers(context.Background(), co); !errors.Is(err, lost) {
+	if err := metalRun(r).handleFailedWorkers(context.Background(), co); !errors.Is(err, lost) {
 		Fail(fmt.Sprintf("lost response: %v", err))
 	}
 	for range 2 {
-		Expect(r.handleFailedWorkers(context.Background(), co)).To(Succeed())
+		Expect(metalRun(r).handleFailedWorkers(context.Background(), co)).To(Succeed())
 		Expect(fc.deletes).To(Equal(1), "persisted pending Delete repeated/released: %+v deletes=%d", co.Status.Workers, fc.deletes)
 		Expect(co.Status.Workers[0].BareMetalInstance.ID).To(Equal(w.BareMetalInstance.ID), "persisted pending Delete repeated/released: %+v deletes=%d", co.Status.Workers, fc.deletes)
 		Expect(co.Status.Workers[0].AttemptCount).To(Equal(int32(0)), "persisted pending Delete repeated/released: %+v deletes=%d", co.Status.Workers, fc.deletes)
 	}
 	fc.returned = nil
 	base.getErr = status.Error(codes.NotFound, "archived")
-	Expect(r.handleFailedWorkers(context.Background(), co)).To(Succeed())
+	Expect(metalRun(r).handleFailedWorkers(context.Background(), co)).To(Succeed())
 	Expect(co.Status.Workers[0].AttemptCount).To(Equal(int32(1)), "missing retry checkpoint: %+v", co.Status.Workers)
 	Expect(co.Status.Workers[0].BareMetalInstance.ID).To(Equal(""), "missing retry checkpoint: %+v", co.Status.Workers)
 })
@@ -74,7 +74,7 @@ var _ = It("rejects cleanup when the recorded worker slot has changed", func() {
 	latest := co.DeepCopy()
 	latest.Status.Workers[0].BareMetalInstance.ID = "concurrent-reference"
 	Expect(r.Status().Update(context.Background(), latest)).To(Succeed())
-	gone, err := r.cleanupWorker(context.Background(), co, &w)
+	gone, err := metalRun(r).cleanupWorker(context.Background(), co, &w)
 	Expect(err).To(HaveOccurred(), "changed slot authorized deletion: gone=%v err=%v deletes=%d", gone, err, fc.deletes)
 	Expect(gone).To(BeFalse(), "changed slot authorized deletion: gone=%v err=%v deletes=%d", gone, err, fc.deletes)
 	Expect(fc.deletes).To(Equal(0), "changed slot authorized deletion: gone=%v err=%v deletes=%d", gone, err, fc.deletes)
@@ -89,7 +89,7 @@ var _ = It("recovers an ID-less worker before retirement", func() {
 	fc.returned = ownedBMIFixture(co, w.BareMetalInstance.Name, w.BareMetalInstance.ID)
 	base.listed = []*privatev1.BareMetalInstance{fc.returned}
 	w.BareMetalInstance.ID = ""
-	gone, err := r.cleanupWorker(context.Background(), co, &w)
+	gone, err := metalRun(r).cleanupWorker(context.Background(), co, &w)
 	Expect(err).NotTo(HaveOccurred(), "name recovery boundary: %+v gone=%v err=%v deletes=%d", w, gone, err, fc.deletes)
 	Expect(gone).To(BeFalse(), "name recovery boundary: %+v gone=%v err=%v deletes=%d", w, gone, err, fc.deletes)
 	Expect(fc.deletes).To(Equal(0), "name recovery boundary: %+v gone=%v err=%v deletes=%d", w, gone, err, fc.deletes)
@@ -136,7 +136,7 @@ var _ = It("uses a UID precondition when deleting an Agent", func() {
 		replacement.SetUID("successor")
 		Expect(kube.Create(ctx, replacement)).To(Succeed())
 	}}
-	gone, err := r.cleanupWorker(ctx, co, &w)
+	gone, err := metalRun(r).cleanupWorker(ctx, co, &w)
 	Expect(err).To(HaveOccurred(), "UID race bypassed: gone=%v err=%v deletes=%d", gone, err, fc.deletes)
 	Expect(gone).To(BeFalse(), "UID race bypassed: gone=%v err=%v deletes=%d", gone, err, fc.deletes)
 	Expect(fc.deletes).To(Equal(0), "UID race bypassed: gone=%v err=%v deletes=%d", gone, err, fc.deletes)
@@ -178,7 +178,7 @@ var _ = It("ends the invocation after a teardown mutation", func() {
 	Expect(r.Create(context.Background(), agent)).To(Succeed())
 	o := indexWorkerBMIs(nil)
 	o.agents = &unstructured.UnstructuredList{Items: []unstructured.Unstructured{*agent}}
-	stop, err := r.reconcileWorkerTeardown(context.Background(), co)
+	stop, err := metalRun(r).reconcileWorkerTeardown(context.Background(), co)
 	Expect(err).NotTo(HaveOccurred(), "Agent mutation must end the invocation: stop=%v err=%v deletes=%d", stop, err, fc.deletes)
 	Expect(stop).To(BeTrue(), "Agent mutation must end the invocation: stop=%v err=%v deletes=%d", stop, err, fc.deletes)
 	Expect(fc.deletes).To(Equal(0), "Agent mutation must end the invocation: stop=%v err=%v deletes=%d", stop, err, fc.deletes)
@@ -212,7 +212,7 @@ var _ = DescribeTable("Agent tenant metadata during cleanup",
 		Expect(r.Get(ctx, client.ObjectKeyFromObject(agent), agent)).To(Succeed())
 		before := agent.DeepCopy()
 
-		gone, err := r.cleanupWorker(ctx, co, &w)
+		gone, err := metalRun(r).cleanupWorker(ctx, co, &w)
 		Expect(gone).To(BeFalse())
 		Expect(fc.deletes).To(BeZero(), "BMI deletion must await confirmed Agent absence")
 		current := &unstructured.Unstructured{}
@@ -279,7 +279,7 @@ var _ = Describe("Agent cleanup before BMI deletion", func() {
 			o := indexWorkerBMIs(nil)
 			o.agents = &unstructured.UnstructuredList{} // Deliberate cached omission.
 			for range 2 {
-				kept := r.reconcileTeardownWorkers(context.Background(), co, []v1alpha1.WorkerStatus{w})
+				kept := metalRun(r).reconcileTeardownWorkers(context.Background(), co, []v1alpha1.WorkerStatus{w})
 				Expect(kept).To(HaveLen(1), "old Agent bypassed: workers=%+v deletes=%d", kept, fc.deletes)
 				Expect(fc.deletes).To(Equal(0), "old Agent bypassed: workers=%+v deletes=%d", kept, fc.deletes)
 			}

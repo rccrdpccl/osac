@@ -39,12 +39,12 @@ var _ = It("observes listed workers with one BMI List and no fallback Get", func
 	agent.SetLabels(map[string]string{infraEnvAgentLabel: co.Name + infraEnvNameSuffix})
 	Expect(r.Create(context.Background(), agent)).To(Succeed())
 
-	observed, res, err := r.observeWorkerResources(context.Background(), co)
+	observed, res, err := metalRun(r).observeWorkerResources(context.Background(), co)
 	Expect(err).NotTo(HaveOccurred(), "observation: result=%+v err=%v", res, err)
 	Expect(res.IsZero()).To(BeTrue(), "observation: result=%+v err=%v", res, err)
 	Expect(observed.agents).NotTo(BeNil(), "Agent observation stage missed the Agent: %+v", observed.agents)
 	Expect(observed.agents.Items).To(HaveLen(1), "Agent observation stage missed the Agent: %+v", observed.agents)
-	if _, err := r.observeExistingWorkers(context.Background(), co, "tenant", observed); err != nil {
+	if _, err := metalRun(r).observeExistingWorkers(context.Background(), co, "tenant", observed); err != nil {
 		Expect(err).NotTo(HaveOccurred())
 	}
 	Expect(fc.lists).To(Equal(1), "observation budget: lists=%d gets=%d, want 1/0", fc.lists, fc.gets)
@@ -74,10 +74,10 @@ var _ = Describe("Invocation-local fallback Get caching", func() {
 			r.macResolver = nil
 			observed := indexWorkerBMIs(nil)
 			observed.agents = &unstructured.UnstructuredList{}
-			_, _ = r.observeExistingWorkers(context.Background(), co, "tenant", observed)
+			_, _ = metalRun(r).observeExistingWorkers(context.Background(), co, "tenant", observed)
 			// A later stage reusing the same invocation snapshot must not pay for
 			// the same fallback Get again.
-			resolve := r.workerMACResolver(r.instances(co), observed)
+			resolve := r.workerMACResolver(bareMetalStrategy{r.fulfillment}, observed)
 			for range 3 {
 				_ = resolve(context.Background(), "recorded-id")
 			}
@@ -90,12 +90,12 @@ var _ = Describe("Invocation-local fallback Get caching", func() {
 // back into the observation, and no synthetic NotFound repairs a Delete.
 var _ = It("discards the observation snapshot after a mutation", func() {
 	r, fc, co := nodeSetHarness("r05-mutation", nodeRequest("standard", 1))
-	if _, err := r.reserveWorkerSlots(context.Background(), co); err != nil {
+	if _, err := metalRun(r).reserveWorkerSlots(context.Background(), co); err != nil {
 		Expect(err).NotTo(HaveOccurred())
 	}
 	Expect(r.apiReader.Get(context.Background(), client.ObjectKeyFromObject(co), co)).To(Succeed())
 	observed := indexWorkerBMIs(nil)
-	res, err := r.reconcileDueWorkerCreation(context.Background(), co,
+	res, err := metalRun(r).reconcileDueWorkerCreation(context.Background(), co,
 		authoritativeTestCluster(context.Background(), r, co), workerCreationInputs{}, observed)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(res.IsZero()).To(BeFalse(), "create did not return at its durable boundary")
@@ -123,7 +123,7 @@ var _ = It("keeps concurrent observations isolated and honors the configured MAC
 			for range 100 {
 				Expect(o.byName).To(HaveLen(1), "observation index mutated: byID=%v byName=%v", o.byID, o.byName)
 				Expect(o.byID).To(HaveLen(1), "observation index mutated: byID=%v byName=%v", o.byID, o.byName)
-				_ = r.workerMACResolver(r.instances(order), o)
+				_ = r.workerMACResolver(bareMetalStrategy{r.fulfillment}, o)
 			}
 		}(observed)
 	}
@@ -132,7 +132,7 @@ var _ = It("keeps concurrent observations isolated and honors the configured MAC
 	Expect(second.byID).To(HaveLen(1), "observations shared index state: first=%v second=%v", first.byID, second.byID)
 	Expect(r.macResolver).To(BeNil(), "observation mutated the reconciler resolver")
 	r.SetMACResolver(func(context.Context, string) []string { return []string{"override"} })
-	if got := r.workerMACResolver(r.instances(order), first)(ctx, "id-a"); !reflect.DeepEqual(got, []string{"override"}) {
+	if got := r.workerMACResolver(bareMetalStrategy{r.fulfillment}, first)(ctx, "id-a"); !reflect.DeepEqual(got, []string{"override"}) {
 		Fail(fmt.Sprintf("configured override ignored: %v", got))
 	}
 })

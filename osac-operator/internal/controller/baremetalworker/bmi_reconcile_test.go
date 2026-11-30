@@ -87,11 +87,11 @@ func bmiStageHarness(phase, id string) (*Reconciler, *bmiObservationClient, *v1a
 }
 
 func runBMIStage(ctx context.Context, r *Reconciler, co *v1alpha1.ClusterOrder) (bool, ctrl.Result, error) {
-	observed, res, err := r.observeWorkerResources(ctx, co)
+	observed, res, err := metalRun(r).observeWorkerResources(ctx, co)
 	if err != nil || !res.IsZero() {
 		return false, res, err
 	}
-	workers, err := r.observeExistingWorkers(ctx, co, "tenant", observed)
+	workers, err := metalRun(r).observeExistingWorkers(ctx, co, "tenant", observed)
 	if err != nil {
 		return false, ctrl.Result{}, err
 	}
@@ -107,14 +107,14 @@ func runDeletionBMIStage(ctx context.Context, r *Reconciler, co *v1alpha1.Cluste
 	if err := validateWorkerBMIReferences(co); err != nil {
 		return err
 	}
-	o, res, err := r.observeWorkerResources(ctx, co)
+	o, res, err := metalRun(r).observeWorkerResources(ctx, co)
 	if err != nil {
 		return err
 	}
 	if !res.IsZero() {
 		return errWorkerObservationChanged
 	}
-	workers, err := r.observeDeletionWorkers(ctx, co, "tenant", o)
+	workers, err := metalRun(r).observeDeletionWorkers(ctx, co, "tenant", o)
 	if err != nil {
 		return err
 	}
