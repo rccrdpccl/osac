@@ -32,6 +32,8 @@ const (
 // NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
 
 // ClusterOrderSpec defines the desired state of ClusterOrder
+// Each nonempty nodeRequests list is homogeneous, so its first entry identifies the backend.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.nodeRequests) || size(oldSelf.nodeRequests) == 0 || (has(self.nodeRequests) && size(self.nodeRequests) > 0 && has(self.nodeRequests[0].computeInstance) == has(oldSelf.nodeRequests[0].computeInstance))",message="worker backend is immutable once node sets are assigned"
 // +kubebuilder:validation:XValidation:rule="has(self.addOnOperators) == has(oldSelf.addOnOperators) && (!has(self.addOnOperators) || self.addOnOperators == oldSelf.addOnOperators)",message="addOnOperators is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.networkAttachment) == has(oldSelf.networkAttachment) && (!has(self.networkAttachment) || self.networkAttachment == oldSelf.networkAttachment)",message="networkAttachment is immutable after creation"
 // +kubebuilder:validation:XValidation:rule="has(self.sshKey) == has(oldSelf.sshKey) && (!has(self.sshKey) || self.sshKey == oldSelf.sshKey)",message="sshKey is immutable after creation"

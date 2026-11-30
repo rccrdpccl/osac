@@ -568,8 +568,13 @@ enum ClusterConditionType {
   CLUSTER_CONDITION_TYPE_WORKER_PROVISIONING_BLOCKED = 6;
 }
 
-// Defines a set of cluster nodes sharing the same bare metal instance type.
+// Defines a set of workers with one compute or bare-metal instance type.
 message ClusterNodeSet {
+  option (buf.validate.message).oneof = {
+    fields: ["compute_instance_type", "baremetal_instance_type"]
+    required: true
+  };
+
   reserved 1;
   reserved "host_type";
 

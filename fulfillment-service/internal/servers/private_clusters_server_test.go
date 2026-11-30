@@ -288,7 +288,7 @@ var _ = Describe("Private clusters server", func() {
 			Expect(validateClusterNodeSetMap(valid)).To(Succeed())
 			Expect(validateClusterNodeSetMap(map[string]*privatev1.ClusterNodeSet{
 				"workers": privatev1.ClusterNodeSet_builder{Size: &size}.Build(),
-			})).To(MatchError("bare metal instance type for node set 'workers' is required"))
+			})).To(MatchError(`node set "workers" must select exactly one instance type: compute_instance_type or baremetal_instance_type`))
 			Expect(validateClusterNodeSetMap(map[string]*privatev1.ClusterNodeSet{
 				"workers": nil,
 			})).To(MatchError("node set 'workers' must not be null"))
@@ -2171,6 +2171,23 @@ var _ = Describe("Private clusters server", func() {
 			_, err = server.Create(ctx, newCaaSNodeSetCreateRequest("mixed-cluster", sets, nil))
 			Expect(grpcstatus.Code(err)).To(Equal(grpccodes.InvalidArgument))
 			Expect(err.Error()).To(ContainSubstring("cannot mix"))
+
+			By("resizing an existing VM set without restating its profile")
+			resized, err := server.Update(ctx, privatev1.ClustersUpdateRequest_builder{
+				Object: privatev1.Cluster_builder{
+					Id: created.GetObject().GetId(),
+					Spec: privatev1.ClusterSpec_builder{NodeSets: map[string]*privatev1.ClusterNodeSet{
+						"workers": privatev1.ClusterNodeSet_builder{Size: proto.Int32(2)}.Build(),
+					}}.Build(),
+				}.Build(),
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"spec.node_sets.workers.size"}},
+			}.Build())
+			Expect(err).NotTo(HaveOccurred())
+			workers := resized.GetObject().GetSpec().GetNodeSets()["workers"]
+			Expect(workers.GetSize()).To(Equal(int32(2)))
+			Expect(proto.Equal(workers.GetComputeInstanceType(), created.GetObject().GetSpec().GetNodeSets()["workers"].GetComputeInstanceType())).To(BeTrue())
+
+			By("rejecting replacement of every VM set with a differently named bare-metal set")
 			_, err = server.Update(ctx, privatev1.ClustersUpdateRequest_builder{
 				Object: privatev1.Cluster_builder{
 					Id:   created.GetObject().GetId(),
@@ -2180,6 +2197,9 @@ var _ = Describe("Private clusters server", func() {
 			}.Build())
 			Expect(grpcstatus.Code(err)).To(Equal(grpccodes.InvalidArgument))
 			Expect(err.Error()).To(ContainSubstring("backend is immutable"))
+			stored, err := server.Get(ctx, privatev1.ClustersGetRequest_builder{Id: created.GetObject().GetId()}.Build())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(proto.Equal(stored.GetObject().GetSpec(), resized.GetObject().GetSpec())).To(BeTrue(), "rejected update changed the stored cluster spec")
 		})
 
 		It("resolves an explicitly shared name-only CaaS NodeSet reference without mutating the request", func() {
@@ -2595,7 +2615,7 @@ var _ = Describe("Private clusters server", func() {
 			Expect(nodes["does-not-exist"].GetBaremetalInstanceType().GetName()).To(Equal("acme-bmit-name"))
 		})
 
-		It("Rejects an additional node set without bare metal instance type", func() {
+		It("rejects an additional node set without either instance type", func() {
 			_, err := server.Create(ctx, privatev1.ClustersCreateRequest_builder{
 				Object: privatev1.Cluster_builder{
 					Metadata: privatev1.Metadata_builder{
@@ -2618,7 +2638,7 @@ var _ = Describe("Private clusters server", func() {
 			status, ok := grpcstatus.FromError(err)
 			Expect(ok).To(BeTrue())
 			Expect(status.Code()).To(Equal(grpccodes.InvalidArgument))
-			Expect(status.Message()).To(ContainSubstring("bare metal instance type for node set 'does-not-exist' is required"))
+			Expect(status.Message()).To(ContainSubstring(`node set "does-not-exist" must select exactly one instance type: compute_instance_type or baremetal_instance_type`))
 		})
 
 		It("rejects a cluster without request or catalog node sets", func() {

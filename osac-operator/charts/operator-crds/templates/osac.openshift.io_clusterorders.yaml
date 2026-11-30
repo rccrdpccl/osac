@@ -52,7 +52,9 @@ spec:
           metadata:
             type: object
           spec:
-            description: ClusterOrderSpec defines the desired state of ClusterOrder
+            description: |-
+              ClusterOrderSpec defines the desired state of ClusterOrder
+              Each nonempty nodeRequests list is homogeneous, so its first entry identifies the backend.
             properties:
               addOnOperators:
                 description: AddOnOperators lists the stable names of operators requested
@@ -222,6 +224,10 @@ spec:
             - templateID
             type: object
             x-kubernetes-validations:
+            - message: worker backend is immutable once node sets are assigned
+              rule: '!has(oldSelf.nodeRequests) || size(oldSelf.nodeRequests) == 0
+                || (has(self.nodeRequests) && size(self.nodeRequests) > 0 && has(self.nodeRequests[0].computeInstance)
+                == has(oldSelf.nodeRequests[0].computeInstance))'
             - message: addOnOperators is immutable
               rule: has(self.addOnOperators) == has(oldSelf.addOnOperators) && (!has(self.addOnOperators)
                 || self.addOnOperators == oldSelf.addOnOperators)

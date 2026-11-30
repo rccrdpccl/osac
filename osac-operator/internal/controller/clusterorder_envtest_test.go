@@ -140,6 +140,30 @@ var _ = Describe("ClusterOrder Integration Tests", func() {
 		Expect(err).To(MatchError(ContainSubstring("spec presence is immutable after creation")))
 	})
 
+	It("preserves the worker backend even when all node sets are replaced", func() {
+		instance := newTestClusterOrder("cluster-order-immutable-worker-backend")
+		instance.Spec.NodeRequests = []osacv1alpha1.NodeRequest{{
+			NodeSet: "vms", NumberOfNodes: 1, ComputeInstance: &osacv1alpha1.ComputeNodeSpec{InstanceType: "small"},
+		}}
+		Expect(k8sClient.Create(ctx, instance)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, instance)).To(Succeed()) })
+
+		// Replacing the set is allowed; replacing the backend is not.
+		instance.Spec.NodeRequests[0].NodeSet = "new-vms"
+		Expect(k8sClient.Update(ctx, instance)).To(Succeed())
+		change := instance.DeepCopy()
+		change.Spec.NodeRequests = []osacv1alpha1.NodeRequest{{
+			NodeSet: "metal", NumberOfNodes: 1, BareMetal: &osacv1alpha1.BareMetalNodeSpec{InstanceType: "standard"},
+		}}
+		err := k8sClient.Update(ctx, change)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue())
+		Expect(err).To(MatchError(ContainSubstring("worker backend is immutable")))
+		// Clearing the list must not reset the backend for a subsequent update.
+		change = instance.DeepCopy()
+		change.Spec.NodeRequests = nil
+		Expect(k8sClient.Update(ctx, change)).To(MatchError(ContainSubstring("worker backend is immutable")))
+	})
+
 	It("allows unrelated worker and status updates with an unchanged network attachment", func() {
 		const name = "cluster-order-network-attachment-lifecycle-update"
 		instance := newTestClusterOrder(name)

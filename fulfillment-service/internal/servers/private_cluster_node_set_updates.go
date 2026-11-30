@@ -25,45 +25,51 @@ import (
 
 func (s *PrivateClustersServer) prepareUpdatedNodeSetHardware(ctx context.Context, name string,
 	existing, nodeSet *privatev1.ClusterNodeSet, mask *fieldmaskpb.FieldMask, sizeOnlyNodeSets bool) error {
-	if sizeOnlyNodeSets && existing == nil {
-		return grpcstatus.Errorf(grpccodes.InvalidArgument,
-			"node_sets.%s.baremetal_instance_type is required when adding a node set with a size-only update", name)
+	if existing == nil {
+		if sizeOnlyNodeSets {
+			return grpcstatus.Errorf(grpccodes.InvalidArgument,
+				"node_sets.%s cannot be added with a size-only update", name)
+		}
+		if ref := nodeSet.GetComputeInstanceType(); ref != nil {
+			return s.validateComputeNodeType(ctx, name, ref)
+		}
+		return s.validateNewBareMetalNodeType(ctx, name, nodeSet.GetBaremetalInstanceType())
 	}
-	if existing.HasComputeInstanceType() {
-		keepType := sizeOnlyNodeSets && !nodeSet.HasComputeInstanceType()
-		if nodeSet.HasBaremetalInstanceType() || (!keepType && refKey(nodeSet.GetComputeInstanceType()) != refKey(existing.GetComputeInstanceType())) {
+
+	if stored := existing.GetComputeInstanceType(); stored != nil {
+		requested := nodeSet.GetComputeInstanceType()
+		if sizeOnlyNodeSets && requested == nil {
+			requested = stored
+		}
+		if nodeSet.HasBaremetalInstanceType() || refKey(requested) != refKey(stored) {
 			return grpcstatus.Errorf(grpccodes.InvalidArgument, "cannot change compute_instance_type for node set %q", name)
 		}
-		nodeSet.SetComputeInstanceType(cloneMessage(existing.GetComputeInstanceType()))
+		nodeSet.SetComputeInstanceType(cloneMessage(stored))
 		return nil
 	}
-	if ref := nodeSet.GetComputeInstanceType(); ref != nil {
-		if existing != nil {
-			return grpcstatus.Errorf(grpccodes.InvalidArgument, "cannot change backend of node set %q", name)
-		}
-		return s.validateComputeNodeType(ctx, name, ref)
+	if nodeSet.HasComputeInstanceType() {
+		return grpcstatus.Errorf(grpccodes.InvalidArgument, "cannot change backend of node set %q", name)
 	}
-	if existing != nil {
-		existingKey := refKey(existing.GetBaremetalInstanceType())
-		updatedKey := refKey(nodeSet.GetBaremetalInstanceType())
-		if updatedKey != "" && updatedKey != existingKey {
-			return grpcstatus.Errorf(grpccodes.InvalidArgument,
-				"cannot change baremetal_instance_type for node set '%s' from '%s' to '%s': baremetal_instance_type is immutable",
-				name, existingKey, updatedKey)
-		}
+
+	existingKey := refKey(existing.GetBaremetalInstanceType())
+	updatedKey := refKey(nodeSet.GetBaremetalInstanceType())
+	if updatedKey != "" && updatedKey != existingKey {
+		return grpcstatus.Errorf(grpccodes.InvalidArgument,
+			"cannot change baremetal_instance_type for node set '%s' from '%s' to '%s': baremetal_instance_type is immutable",
+			name, existingKey, updatedKey)
 	}
-	if existing != nil &&
-		(refKey(existing.GetBaremetalInstanceType()) == refKey(nodeSet.GetBaremetalInstanceType()) ||
-			(s.isUpdatingOnlySizes(mask) && refKey(nodeSet.GetBaremetalInstanceType()) == "")) {
+	if updatedKey == existingKey || (s.isUpdatingOnlySizes(mask) && updatedKey == "") {
 		// Keep the stored hardware reference when unchanged. Size-only masks
 		// also need the stored fabric interface.
 		nodeSet.SetBaremetalInstanceType(cloneMessage(existing.GetBaremetalInstanceType()))
 		if sizeOnlyNodeSets {
 			nodeSet.SetFabricInterface(existing.GetFabricInterface())
 		}
-		return nil
 	}
-	ref := nodeSet.GetBaremetalInstanceType()
+	return nil
+}
+
+func (s *PrivateClustersServer) validateNewBareMetalNodeType(ctx context.Context, name string, ref *privatev1.BareMetalInstanceTypeReference) error {
 	if refKey(ref) == "" {
 		return nil
 	}

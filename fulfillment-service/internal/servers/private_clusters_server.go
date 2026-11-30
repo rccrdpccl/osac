@@ -1013,9 +1013,12 @@ func validateClusterNodeSetMap(nodeSets map[string]*privatev1.ClusterNodeSet) er
 		if nodeSet.GetSize() <= 0 {
 			return fmt.Errorf("size for node set '%s' should be greater than zero, but it is %d", name, nodeSet.GetSize())
 		}
+		if nodeSet.HasComputeInstanceType() == nodeSet.HasBaremetalInstanceType() {
+			return fmt.Errorf("node set %q must select exactly one instance type: compute_instance_type or baremetal_instance_type", name)
+		}
 		if vm := nodeSet.GetComputeInstanceType(); vm != nil {
-			if refKey(vm) == "" || nodeSet.HasBaremetalInstanceType() {
-				return fmt.Errorf("node set %q must select exactly one instance type", name)
+			if refKey(vm) == "" {
+				return fmt.Errorf("compute instance type for node set '%s' is required", name)
 			}
 			compute = true
 		} else {
