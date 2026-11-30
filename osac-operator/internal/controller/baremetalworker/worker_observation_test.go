@@ -22,6 +22,11 @@ import (
 	privatev1 "github.com/osac-project/osac/proto/gen/osac/private/v1"
 )
 
+// Seed bare-metal fixtures through the same view as the production backend.
+func indexWorkerBMIs(bmis []*privatev1.BareMetalInstance) *workerObservation {
+	return indexWorkerInstances(observeInstances(bmis, observeBareMetal))
+}
+
 // R05-U1: one logical BMI List and one Agent observation stage per invocation;
 // a recorded ID that the List already returned needs no BMI Get.
 var _ = It("observes listed workers with one BMI List and no fallback Get", func() {
@@ -72,7 +77,7 @@ var _ = Describe("Invocation-local fallback Get caching", func() {
 			_, _ = r.observeExistingWorkers(context.Background(), co, "tenant", observed)
 			// A later stage reusing the same invocation snapshot must not pay for
 			// the same fallback Get again.
-			resolve := r.workerMACResolver(observed)
+			resolve := r.workerMACResolver(r.instances(co), observed)
 			for range 3 {
 				_ = resolve(context.Background(), "recorded-id")
 			}
@@ -118,7 +123,7 @@ var _ = It("keeps concurrent observations isolated and honors the configured MAC
 			for range 100 {
 				Expect(o.byName).To(HaveLen(1), "observation index mutated: byID=%v byName=%v", o.byID, o.byName)
 				Expect(o.byID).To(HaveLen(1), "observation index mutated: byID=%v byName=%v", o.byID, o.byName)
-				_ = r.workerMACResolver(o)
+				_ = r.workerMACResolver(r.instances(order), o)
 			}
 		}(observed)
 	}
@@ -127,7 +132,7 @@ var _ = It("keeps concurrent observations isolated and honors the configured MAC
 	Expect(second.byID).To(HaveLen(1), "observations shared index state: first=%v second=%v", first.byID, second.byID)
 	Expect(r.macResolver).To(BeNil(), "observation mutated the reconciler resolver")
 	r.SetMACResolver(func(context.Context, string) []string { return []string{"override"} })
-	if got := r.workerMACResolver(first)(ctx, "id-a"); !reflect.DeepEqual(got, []string{"override"}) {
+	if got := r.workerMACResolver(r.instances(order), first)(ctx, "id-a"); !reflect.DeepEqual(got, []string{"override"}) {
 		Fail(fmt.Sprintf("configured override ignored: %v", got))
 	}
 })

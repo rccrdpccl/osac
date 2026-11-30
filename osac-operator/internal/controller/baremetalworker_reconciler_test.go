@@ -515,7 +515,7 @@ var _ = Describe("BareMetalWorkerReconciler direct shared worker template", Labe
 
 	It("creates and removes a compute worker without using BMI services", func() {
 		vm := &computeWorkerStub{}
-		r.SetComputeClient(vm)
+		fc.FulfillmentClient = baremetalworker.NewFulfillmentClient(nil, vm, nil, nil, nil, nil, nil)
 		co := newBareMetalClusterOrder("vm-worker-lifecycle")
 		nr := &co.Spec.NodeRequests[0]
 		nr.BareMetal = nil
@@ -533,6 +533,14 @@ var _ = Describe("BareMetalWorkerReconciler direct shared worker template", Labe
 			Expect(err).NotTo(HaveOccurred())
 		}
 		Expect(vm.creates).To(Equal(1))
+		var createdEvent string
+		for len(rec.Events) > 0 {
+			event := <-rec.Events
+			if strings.Contains(event, "WorkerCreated") {
+				createdEvent = event
+			}
+		}
+		Expect(createdEvent).To(ContainSubstring("ComputeInstance " + vm.vm.GetId()))
 		Expect(vm.vm.GetSpec().GetInstanceType().GetId()).To(Equal("vm-small"))
 		Expect(vm.vm.GetSpec().GetDiskImage().GetId()).To(Equal("ci-disk-image"))
 		Expect(vm.vm.GetSpec().GetUserDataSource().GetInline()).NotTo(BeEmpty())
@@ -1343,7 +1351,7 @@ var _ = Describe("BareMetalWorkerReconciler reconcileWorkers", Label("baremetalw
 		// reconcileWorkers — which fails on Create.
 		_, err = runReconcile("bmw-unavail")
 		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("creating BMI"))
+		Expect(err.Error()).To(ContainSubstring("creating worker instance"))
 	})
 
 	It("updates status.workers with phase WaitingForAgent", func() {

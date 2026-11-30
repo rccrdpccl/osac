@@ -32,6 +32,9 @@ import (
 // workerFulfillmentStub is an in-memory, call-recording implementation of
 // baremetalworker.FulfillmentClient for tests. All methods are safe for concurrent use.
 type workerFulfillmentStub struct {
+	// VM tests supply the production ComputeInstance RPC adapter. The stub
+	// implements the bare-metal methods separately so cross-service calls fail the test.
+	baremetalworker.FulfillmentClient
 	mu              sync.Mutex
 	bmis            map[string]*privatev1.BareMetalInstance
 	hostMACs        map[string]string

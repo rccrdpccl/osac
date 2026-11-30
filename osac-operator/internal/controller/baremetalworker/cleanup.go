@@ -13,10 +13,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/osac-project/osac/osac-operator/api/v1alpha1"
-	privatev1 "github.com/osac-project/osac/proto/gen/osac/private/v1"
 )
 
-// cleanupWorker retains the incarnation until both its old Agent and BMI are
+// cleanupWorker retains the incarnation until both its old Agent and instance are
 // authoritatively absent. A successful Delete is pending, never completion.
 // Failed callers keep their disposition; retiring callers advance to Deleting.
 func (r *Reconciler) cleanupWorker(ctx context.Context, co *v1alpha1.ClusterOrder, w *v1alpha1.WorkerStatus) (bool, error) {
@@ -45,7 +44,7 @@ func (r *Reconciler) cleanupWorker(ctx context.Context, co *v1alpha1.ClusterOrde
 	if err != nil {
 		return false, err
 	}
-	agent, err := r.cleanupAgent(ctx, co, *w, state.bmi)
+	agent, err := r.cleanupAgent(ctx, co, *w, state.instance)
 	if err != nil {
 		return false, err
 	}
@@ -58,10 +57,10 @@ func (r *Reconciler) cleanupWorker(ctx context.Context, co *v1alpha1.ClusterOrde
 	if state.absent {
 		return true, nil
 	}
-	if bmiDeleting(state.bmi) {
+	if state.instance.deleting {
 		return false, nil
 	}
-	return false, r.instances(co).DeleteBareMetalInstance(ctx, w.BareMetalInstance.ID)
+	return false, r.instances(co).Delete(ctx, w.BareMetalInstance.ID)
 }
 
 // ID-less reservations may hide an accepted Create with a lost response. Even
@@ -69,28 +68,28 @@ func (r *Reconciler) cleanupWorker(ctx context.Context, co *v1alpha1.ClusterOrde
 // its ID at a separate boundary before making any external mutation.
 func (r *Reconciler) recoverCleanupBMI(ctx context.Context, co *v1alpha1.ClusterOrder, tenant string, w *v1alpha1.WorkerStatus) error {
 	if w.BareMetalInstance.Name == "" {
-		return fmt.Errorf("worker %s has no recorded BMI name", w.Name)
+		return fmt.Errorf("worker %s has no recorded instance name", w.Name)
 	}
 	filter := fmt.Sprintf(`this.metadata.labels["%s"] == "%s"`, clusterOrderLabel, co.Name)
-	bmis, err := r.instances(co).ListBareMetalInstances(ctx, filter)
+	instances, err := r.instances(co).List(ctx, filter)
 	if err != nil {
 		return err
 	}
-	bmi, err := indexWorkerBMIs(bmis).exactOwnedName(co, tenant, w.BareMetalInstance.Name)
+	instance, err := indexWorkerInstances(instances).exactOwnedName(co, tenant, w.BareMetalInstance.Name)
 	if err != nil {
 		return r.rejectWorkerIdentity(co, err.Error())
 	}
-	if bmi == nil {
-		return fmt.Errorf("worker %s BMI reservation absence is unconfirmed", w.Name)
+	if instance == nil {
+		return fmt.Errorf("worker %s instance reservation absence is unconfirmed", w.Name)
 	}
 	candidate := *w
-	candidate.BareMetalInstance.ID = bmi.GetId()
+	candidate.BareMetalInstance.ID = instance.GetId()
 	state, err := r.readCleanupBMI(ctx, co, tenant, candidate)
 	if err != nil {
 		return err
 	}
 	if state.absent {
-		return fmt.Errorf("worker %s BMI vanished during name recovery", w.Name)
+		return fmt.Errorf("worker %s instance vanished during name recovery", w.Name)
 	}
 	w.BareMetalInstance.ID = candidate.BareMetalInstance.ID
 	return nil
@@ -99,11 +98,15 @@ func (r *Reconciler) recoverCleanupBMI(ctx context.Context, co *v1alpha1.Cluster
 // Read the complete namespace through the uncached reader: selector/cache
 // omission cannot authorize infrastructure deletion. Association is strict and
 // includes unlabelled, not-yet-bound Agents matching the recorded BMI NICs.
-func (r *Reconciler) cleanupAgent(ctx context.Context, co *v1alpha1.ClusterOrder, w v1alpha1.WorkerStatus, bmi *privatev1.BareMetalInstance) (*unstructured.Unstructured, error) {
+func (r *Reconciler) cleanupAgent(ctx context.Context, co *v1alpha1.ClusterOrder, w v1alpha1.WorkerStatus, instance *workerInstance) (*unstructured.Unstructured, error) {
 	agents := &unstructured.UnstructuredList{}
 	agents.SetGroupVersionKind(agentGVK.GroupVersion().WithKind("AgentList"))
 	if err := r.apiReader.List(ctx, agents, client.InNamespace(co.Namespace)); err != nil {
 		return nil, fmt.Errorf("observing cleanup Agents: %w", err)
+	}
+	var macs []string
+	if instance != nil {
+		macs = instance.macs
 	}
 	var matched *unstructured.Unstructured
 	for i := range agents.Items {
@@ -114,7 +117,7 @@ func (r *Reconciler) cleanupAgent(ctx context.Context, co *v1alpha1.ClusterOrder
 				return nil, err
 			}
 		}
-		if !associated && !macsIntersect(extractAgentMACs(agent), nicMACs(bmi)) {
+		if !associated && !macsIntersect(extractAgentMACs(agent), macs) {
 			continue
 		}
 		if err := verifyAgentBinding(agent, co, &w); err != nil {

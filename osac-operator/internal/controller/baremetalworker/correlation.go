@@ -23,11 +23,9 @@ import (
 	"github.com/osac-project/osac/osac-operator/api/v1alpha1"
 )
 
-// MACResolver returns the allocated host NIC MACs for a BMI by its resource ID. The production
-// implementation (Reconciler.resolveHostMACs) reads them from the BMI's status.hardware.nics
-// field, populated by the inventory backend at allocation time (OSAC-4203). A BMI may report
-// multiple NICs; correlation matches an Agent to it if any NIC MAC matches.
-type MACResolver func(ctx context.Context, bmiID string) []string
+// MACResolver returns the MACs reported by the selected worker backend. Bare metal
+// uses status.hardware.nics; compute returns no MACs until VM inventory is available.
+type MACResolver func(ctx context.Context, instanceID string) []string
 
 // agentAssociationState classifies how one worker's Agent was resolved from a complete scoped
 // observation. Only agentEstablished may authorize readiness or bound deletion; agentAbsent needs

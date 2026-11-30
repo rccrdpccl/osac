@@ -358,7 +358,7 @@ var _ = It("isolates invocation-local MAC resolvers and honors configured overri
 			defer GinkgoRecover()
 
 			defer wg.Done()
-			resolve := r.workerMACResolver(tt.o)
+			resolve := r.workerMACResolver(bareMetalStrategy{r.fulfillment}, tt.o)
 			for range 100 {
 				if got := resolve(ctx, "same-id"); !reflect.DeepEqual(got, []string{tt.want}) {
 					Fail(fmt.Sprintf("cross-invocation MACs=%v want=%s", got, tt.want))
@@ -369,7 +369,7 @@ var _ = It("isolates invocation-local MAC resolvers and honors configured overri
 	wg.Wait()
 	Expect(r.macResolver).To(BeNil(), "observation mutated shared resolver")
 	r.SetMACResolver(func(context.Context, string) []string { return []string{"override"} })
-	if got := r.workerMACResolver(first)(ctx, "same-id"); !reflect.DeepEqual(got, []string{"override"}) {
+	if got := r.workerMACResolver(bareMetalStrategy{r.fulfillment}, first)(ctx, "same-id"); !reflect.DeepEqual(got, []string{"override"}) {
 		Fail(fmt.Sprintf("override ignored: %v", got))
 	}
 })
@@ -382,7 +382,7 @@ var _ = It("caches unknown evidence from the fallback BMI Get", func() {
 		Fail("unknown ownership permitted convergence")
 	}
 	r.macResolver = nil
-	resolve := r.workerMACResolver(o)
+	resolve := r.workerMACResolver(r.instances(co), o)
 	for range 3 {
 		if got := resolve(context.Background(), "missing"); len(got) != 0 {
 			Fail("unknown evidence produced MACs")

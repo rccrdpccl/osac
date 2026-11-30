@@ -59,7 +59,6 @@ type Reconciler struct {
 	ignition              IgnitionFetcher
 	recorder              events.EventRecorder
 	clusterOrderNamespace string
-	compute               privatev1.ComputeInstancesClient
 	macResolver           MACResolver
 	secrets               SecretsClient
 }
@@ -92,11 +91,7 @@ func NewReconciler(
 	return r
 }
 
-func (r *Reconciler) SetComputeClient(client privatev1.ComputeInstancesClient) { r.compute = client }
-
-// SetMACResolver overrides the function used to resolve a BMI's host NIC MACs for agent
-// correlation. The default reads status.hardware.nics (OSAC-4203) from the
-// reconcile-local BMI observation; tests can inject a stub resolver before use.
+// SetMACResolver overrides the selected backend's MACs for Agent correlation in tests.
 func (r *Reconciler) SetMACResolver(resolver MACResolver) {
 	r.macResolver = resolver
 }
@@ -137,9 +132,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if isWorkerKind(worker.Kind) && (worker.Kind == workerKindCompute) != co.UsesComputeWorkers() {
 			return ctrl.Result{}, fmt.Errorf("worker %q backend differs from its order", worker.Name)
 		}
-	}
-	if co.UsesComputeWorkers() && r.compute == nil {
-		return ctrl.Result{}, fmt.Errorf("compute worker client unavailable")
 	}
 	if !co.DeletionTimestamp.IsZero() {
 		res, err := r.handleVerifiedClusterDeletion(ctx, co)

@@ -111,7 +111,7 @@ func (r *Reconciler) handleFailedWorkers(
 		if !gone {
 			return nil
 		}
-		log.Info("confirmed failed incarnation cleanup", "worker", w.Name, "bmiID", w.BareMetalInstance.ID)
+		log.Info("confirmed failed incarnation cleanup", "worker", w.Name, "instanceID", w.BareMetalInstance.ID)
 		w.AttemptCount++
 		category := ClassifyFailure(w.LastFailureReason)
 		backoff := ComputeBackoff(category, w.AttemptCount)
@@ -156,15 +156,15 @@ func (r *Reconciler) retryFailedWorker(
 		return ctrl.Result{}, nil
 	}
 	log := ctrllog.FromContext(ctx)
-	bmi, res, err := r.ensureBMI(ctx, co, cluster, *nr, prev.BareMetalInstance.Name, image, ignitionRaw, filter)
+	instance, res, err := r.ensureBMI(ctx, co, cluster, *nr, prev.BareMetalInstance.Name, image, ignitionRaw, filter)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if !res.IsZero() {
 		return res, nil
 	}
-	log.Info("created replacement BMI for failed worker", "name", prev.Name, "attempt", prev.AttemptCount, "id", bmi.GetId())
-	workerCreated(prev, bmi.GetMetadata().GetName(), bmi.GetId())
+	log.Info("created replacement instance for failed worker", "name", prev.Name, "attempt", prev.AttemptCount, "id", instance.GetId())
+	workerCreated(prev, instance.GetMetadata().GetName(), instance.GetId())
 	r.recorder.Eventf(co, nil, corev1.EventTypeNormal, eventReasonWorkerRetry, "RetryWorker",
 		"worker %s: retry attempt %d", prev.Name, prev.AttemptCount)
 	return ctrl.Result{}, nil

@@ -19,8 +19,8 @@ import (
 )
 
 type bmiState struct {
-	bmi    *privatev1.BareMetalInstance
-	absent bool
+	instance *workerInstance
+	absent   bool
 }
 
 const (
@@ -32,7 +32,7 @@ const (
 // rejected with a terminal gRPC status code and a server-side rollback: no BMI
 // record was persisted for the attempt. The underlying error and its status
 // code remain reachable through wrapping.
-var errBMICreateRejected = errors.New("BMI create rejected")
+var errBMICreateRejected = errors.New("worker instance create rejected")
 
 // isDefinitiveCreateRejection reports whether err is a terminal fulfillment
 // rejection of a BMI Create: the server refused the request and rolled back its
@@ -54,68 +54,68 @@ func isDefinitiveCreateRejection(err error) bool {
 	}
 }
 
-// ensureBMI creates a single BareMetalInstance, handling the AlreadyExists race by re-listing.
-// Returns the BMI, a non-zero result on unavailability backoff, or an error.
+// ensureBMI creates a worker through its backend, handling AlreadyExists by re-listing.
+// Returns the instance, a non-zero result on unavailability backoff, or an error.
 // A successful create is not written back into the invocation's observation:
 // the caller persists the returned identity and the next invocation re-observes.
 func (r *Reconciler) ensureBMI(
 	ctx context.Context, co *v1alpha1.ClusterOrder, cluster *privatev1.Cluster, nodeSet v1alpha1.NodeRequest,
 	workerName string, image *privatev1.DiskImageReference, ignitionRaw, filter string,
-) (*privatev1.BareMetalInstance, ctrl.Result, error) {
+) (*workerInstance, ctrl.Result, error) {
 	// The worker lives in its cluster's project and records its cluster in status.cluster.
-	created, err := r.instances(co).create(ctx, co, cluster, nodeSet, workerName, image, ignitionRaw)
+	created, err := r.instances(co).Create(ctx, co, cluster, nodeSet, workerName, image, ignitionRaw)
 	if err == nil {
 		return created, ctrl.Result{}, nil
 	}
 
 	if st, ok := status.FromError(err); ok && st.Code() == codes.AlreadyExists {
-		bmi, listErr := r.findBMIByName(ctx, co, cluster.GetMetadata().GetTenant(), filter, workerName)
+		instance, listErr := r.findBMIByName(ctx, co, cluster.GetMetadata().GetTenant(), filter, workerName)
 		if listErr != nil {
 			return nil, ctrl.Result{}, listErr
 		}
-		return bmi, ctrl.Result{}, nil
+		return instance, ctrl.Result{}, nil
 	}
 
 	if isDefinitiveCreateRejection(err) {
-		return nil, ctrl.Result{}, fmt.Errorf("%w: creating BMI %s: %w", errBMICreateRejected, workerName, err)
+		return nil, ctrl.Result{}, fmt.Errorf("%w: creating worker instance %s: %w", errBMICreateRejected, workerName, err)
 	}
 
-	return nil, ctrl.Result{}, fmt.Errorf("creating BMI %s: %w", workerName, err)
+	return nil, ctrl.Result{}, fmt.Errorf("creating worker instance %s: %w", workerName, err)
 }
 
-// findBMIByName re-lists BMIs and returns the one matching the given name.
-func (r *Reconciler) findBMIByName(ctx context.Context, co *v1alpha1.ClusterOrder, tenant, filter, name string) (*privatev1.BareMetalInstance, error) {
-	ctrllog.FromContext(ctx).Info("BMI create returned AlreadyExists, re-listing", "name", name)
-	refreshed, err := r.instances(co).ListBareMetalInstances(ctx, filter)
+// findBMIByName re-lists worker instances and returns the one matching the given name.
+func (r *Reconciler) findBMIByName(ctx context.Context, co *v1alpha1.ClusterOrder, tenant, filter, name string) (*workerInstance, error) {
+	ctrllog.FromContext(ctx).Info("worker create returned AlreadyExists, re-listing", "name", name)
+	refreshed, err := r.instances(co).List(ctx, filter)
 	if err != nil {
-		return nil, fmt.Errorf("re-listing BMIs after AlreadyExists: %w", err)
+		return nil, fmt.Errorf("re-listing worker instances after AlreadyExists: %w", err)
 	}
-	indexed := indexWorkerBMIs(refreshed)
-	bmi, err := indexed.exactOwnedName(co, tenant, name)
+	indexed := indexWorkerInstances(refreshed)
+	instance, err := indexed.exactOwnedName(co, tenant, name)
 	if err != nil {
 		return nil, r.rejectWorkerIdentity(co, err.Error())
 	}
-	if bmi != nil {
+	if instance != nil {
 		// AlreadyExists is a recovery hint, not permission to adopt a stale
 		// List snapshot. Verify this incarnation's current ownership/liveness.
-		id := bmi.GetId()
-		bmi, err = r.instances(co).GetBareMetalInstance(ctx, id)
+		id := instance.GetId()
+		instance, err = r.instances(co).Get(ctx, id)
 		if err != nil {
-			return nil, fmt.Errorf("verifying recovered BMI %s: %w", name, err)
+			return nil, fmt.Errorf("verifying recovered worker instance %s: %w", name, err)
 		}
 		ref := v1alpha1.WorkerStatus{BareMetalInstance: v1alpha1.BareMetalInstanceReference{Name: name, ID: id}}
-		if err := checkRecordedWorkerBMI(co, tenant, ref, bmi); err != nil {
+		if err := checkRecordedWorkerBMI(co, tenant, ref, instance); err != nil {
 			return nil, r.rejectWorkerIdentity(co, err.Error())
 		}
-		if err := checkBMIRecoveryCandidate(bmi); err != nil {
+		if err := checkBMIRecoveryCandidate(instance); err != nil {
 			return nil, err
 		}
-		return bmi, nil
+		return instance, nil
 	}
-	return nil, fmt.Errorf("BMI %s returned AlreadyExists but not found in re-list", name)
+	return nil, fmt.Errorf("worker instance %s returned AlreadyExists but not found in re-list", name)
 }
 
-func (r *Reconciler) buildBMICreateRequest(
+func buildBMICreateRequest(
 	co *v1alpha1.ClusterOrder, tenant string, cluster *privatev1.Cluster, nodeSet v1alpha1.NodeRequest,
 	workerName string, image *privatev1.DiskImageReference, ignitionRaw string,
 ) (*privatev1.BareMetalInstance, error) {
@@ -203,9 +203,9 @@ func (r *Reconciler) resolveNodeSetInstanceType(
 
 // checkBMIRecoveryCandidate applies only to creation/name recovery. Existing
 // recorded IDs and finalization still need to observe deleting resources.
-func checkBMIRecoveryCandidate(bmi *privatev1.BareMetalInstance) error {
-	if bmiDeleting(bmi) {
-		return fmt.Errorf("BMI %s is deleting; cannot recover a created worker", bmi.GetId())
+func checkBMIRecoveryCandidate(instance *workerInstance) error {
+	if instance.deleting {
+		return fmt.Errorf("worker instance %s is deleting; cannot recover a created worker", instance.GetId())
 	}
 	return nil
 }
@@ -216,28 +216,28 @@ func checkBMIRecoveryCandidate(bmi *privatev1.BareMetalInstance) error {
 // continue. Neither this lookup nor reconcileBMI persists status.
 func (r *Reconciler) verifyRecordedBMI(ctx context.Context, co *v1alpha1.ClusterOrder, tenant string, w v1alpha1.WorkerStatus, o *workerObservation) (bmiState, error) {
 	if w.BareMetalInstance.ID == "" {
-		bmi, err := o.exactOwnedName(co, tenant, w.BareMetalInstance.Name)
+		instance, err := o.exactOwnedName(co, tenant, w.BareMetalInstance.Name)
 		if err != nil {
 			return bmiState{}, r.rejectWorkerIdentity(co, err.Error())
 		}
-		if bmi != nil && co.DeletionTimestamp.IsZero() && eligibleForBMIRecovery(w) {
-			if err := checkBMIRecoveryCandidate(bmi); err != nil {
+		if instance != nil && co.DeletionTimestamp.IsZero() && eligibleForBMIRecovery(w) {
+			if err := checkBMIRecoveryCandidate(instance); err != nil {
 				return bmiState{}, err
 			}
 		}
-		return bmiState{bmi: bmi}, nil
+		return bmiState{instance: instance}, nil
 	}
-	bmi, err := o.getBMI(ctx, r.instances(co), w.BareMetalInstance.ID)
+	instance, err := o.getInstance(ctx, r.instances(co), w.BareMetalInstance.ID)
 	if status.Code(err) == codes.NotFound {
 		return bmiState{absent: true}, nil
 	}
 	if err != nil {
-		return bmiState{}, fmt.Errorf("checking worker BMI %s: %w", w.BareMetalInstance.ID, err)
+		return bmiState{}, fmt.Errorf("checking worker instance %s: %w", w.BareMetalInstance.ID, err)
 	}
-	if err := checkRecordedWorkerBMI(co, tenant, w, bmi); err != nil {
+	if err := checkRecordedWorkerBMI(co, tenant, w, instance); err != nil {
 		return bmiState{}, r.rejectWorkerIdentity(co, err.Error())
 	}
-	return bmiState{bmi: bmi}, nil
+	return bmiState{instance: instance}, nil
 }
 
 // reconcileBMI is one worker's identity decision. Nil removes only an active
@@ -246,10 +246,10 @@ func reconcileBMI(w v1alpha1.WorkerStatus, state bmiState) *v1alpha1.WorkerStatu
 	if state.absent && eligibleForBMIAbsence(w) {
 		return nil
 	}
-	if eligibleForBMIRecovery(w) && state.bmi != nil {
-		w.BareMetalInstance.ID = state.bmi.GetId()
+	if eligibleForBMIRecovery(w) && state.instance != nil {
+		w.BareMetalInstance.ID = state.instance.GetId()
 		if w.Phase == workerPhaseProvisioning {
-			workerCreated(&w, w.BareMetalInstance.Name, state.bmi.GetId())
+			workerCreated(&w, w.BareMetalInstance.Name, state.instance.GetId())
 		}
 	}
 	return &w
@@ -263,22 +263,18 @@ func eligibleForBMIAbsence(w v1alpha1.WorkerStatus) bool {
 	return isWorkerKind(w.Kind) && w.BareMetalInstance.ID != "" && w.Phase != workerPhaseFailed && w.Phase != workerPhaseUnbinding && w.Phase != workerPhaseDeleting
 }
 
-func bmiDeleting(bmi *privatev1.BareMetalInstance) bool {
-	return bmi.GetMetadata().GetDeletionTimestamp() != nil || bmi.GetStatus().GetState() == privatev1.BareMetalInstanceState_BARE_METAL_INSTANCE_STATE_DELETING
-}
-
 // Only a fresh Get NotFound proves recorded-incarnation absence. List omission,
 // deleting state, Delete success and lookup failures never release the identity.
 func (r *Reconciler) readCleanupBMI(ctx context.Context, co *v1alpha1.ClusterOrder, tenant string, w v1alpha1.WorkerStatus) (bmiState, error) {
-	bmi, err := r.instances(co).GetBareMetalInstance(ctx, w.BareMetalInstance.ID)
+	instance, err := r.instances(co).Get(ctx, w.BareMetalInstance.ID)
 	if status.Code(err) == codes.NotFound {
 		return bmiState{absent: true}, nil
 	}
 	if err != nil {
 		return bmiState{}, err
 	}
-	if err := checkRecordedWorkerBMI(co, tenant, w, bmi); err != nil {
+	if err := checkRecordedWorkerBMI(co, tenant, w, instance); err != nil {
 		return bmiState{}, r.rejectWorkerIdentity(co, err.Error())
 	}
-	return bmiState{bmi: bmi}, nil
+	return bmiState{instance: instance}, nil
 }

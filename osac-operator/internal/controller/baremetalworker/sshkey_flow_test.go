@@ -165,11 +165,11 @@ var _ = Describe("Cluster SSH key reference flow", func() {
 
 	Describe("buildBMICreateRequest", func() {
 		It("carries the canonical reference with its project and no inline key", func() {
-			r, _, co, cluster := sshFlowHarness(
+			_, _, co, cluster := sshFlowHarness(
 				privatev1.SecretReference_builder{Id: "key-id", Name: "key-name", Project: "proj"}.Build(),
 				&v1alpha1.FulfillmentSecretReference{ID: "key-id"})
 
-			request, err := r.buildBMICreateRequest(co, "tenant", cluster,
+			request, err := buildBMICreateRequest(co, "tenant", cluster,
 				co.Spec.NodeRequests[0], "worker-slot-1", nil, "{}")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(request.GetSpec().GetSshKey()).NotTo(BeNil())
@@ -181,20 +181,20 @@ var _ = Describe("Cluster SSH key reference flow", func() {
 		})
 
 		It("omits the reference when the Cluster has none", func() {
-			r, _, co, cluster := sshFlowHarness(nil, nil)
+			_, _, co, cluster := sshFlowHarness(nil, nil)
 
-			request, err := r.buildBMICreateRequest(co, "tenant", cluster,
+			request, err := buildBMICreateRequest(co, "tenant", cluster,
 				co.Spec.NodeRequests[0], "worker-slot-1", nil, "{}")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(request.GetSpec().GetSshKey()).To(BeNil())
 		})
 
 		It("uses the Cluster reference without depending on the order projection", func() {
-			r, _, co, cluster := sshFlowHarness(
+			_, _, co, cluster := sshFlowHarness(
 				privatev1.SecretReference_builder{Id: "rotated-key"}.Build(),
 				&v1alpha1.FulfillmentSecretReference{ID: "stale-key"})
 
-			request, err := r.buildBMICreateRequest(co, "tenant", cluster,
+			request, err := buildBMICreateRequest(co, "tenant", cluster,
 				co.Spec.NodeRequests[0], "worker-slot-1", nil, "{}")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(request.GetSpec().GetSshKey().GetId()).To(Equal("rotated-key"))

@@ -364,7 +364,7 @@ var _ = Describe("FulfillmentClient wrapper", func() {
 		diskImages = &fakeDiskImagesClient{object: &privatev1.DiskImage{}}
 		catalogItems = &fakeBMICatalogItemsClient{object: &privatev1.BareMetalInstanceCatalogItem{}}
 		instanceTypes = &fakeBMITypesClient{object: &privatev1.BareMetalInstanceType{}}
-		fc = NewFulfillmentClient(bmi, cv, clusters, diskImages, catalogItems, instanceTypes)
+		fc = NewFulfillmentClient(bmi, nil, cv, clusters, diskImages, catalogItems, instanceTypes)
 		ctx = context.Background()
 	})
 

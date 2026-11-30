@@ -14,12 +14,11 @@ import (
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/osac-project/osac/osac-operator/api/v1alpha1"
-	privatev1 "github.com/osac-project/osac/proto/gen/osac/private/v1"
 )
 
-type bmiGetResult struct {
-	bmi *privatev1.BareMetalInstance
-	err error
+type instanceGetResult struct {
+	instance *workerInstance
+	err      error
 }
 
 // workerObservation lives for one invocation only. List omission is not evidence
@@ -28,79 +27,75 @@ type bmiGetResult struct {
 // mutation: a create/delete/bind ends the invocation and a fresh observation
 // supplies the next one.
 type workerObservation struct {
-	byID   map[string]*privatev1.BareMetalInstance
-	byName map[string][]*privatev1.BareMetalInstance
-	gets   map[string]bmiGetResult
+	byID   map[string]*workerInstance
+	byName map[string][]*workerInstance
+	gets   map[string]instanceGetResult
 	agents *unstructured.UnstructuredList
 }
 
-func indexWorkerBMIs(bmis []*privatev1.BareMetalInstance) *workerObservation {
+func indexWorkerInstances(instances []*workerInstance) *workerObservation {
 	o := &workerObservation{
-		byID:   make(map[string]*privatev1.BareMetalInstance),
-		byName: make(map[string][]*privatev1.BareMetalInstance),
-		gets:   make(map[string]bmiGetResult),
+		byID:   make(map[string]*workerInstance),
+		byName: make(map[string][]*workerInstance),
+		gets:   make(map[string]instanceGetResult),
 	}
-	for _, bmi := range bmis {
-		id, name := bmi.GetId(), bmi.GetMetadata().GetName()
-		o.byID[id] = bmi
-		o.byName[name] = append(o.byName[name], bmi)
+	for _, instance := range instances {
+		id, name := instance.GetId(), instance.GetMetadata().GetName()
+		o.byID[id] = instance
+		o.byName[name] = append(o.byName[name], instance)
 	}
 	return o
 }
 
-func (o *workerObservation) getBMI(ctx context.Context, f interface {
-	GetBareMetalInstance(context.Context, string) (*privatev1.BareMetalInstance, error)
-}, id string) (*privatev1.BareMetalInstance, error) {
-	if bmi, ok := o.byID[id]; ok {
-		return bmi, nil
+func (o *workerObservation) getInstance(ctx context.Context, backend instanceBackend, id string) (*workerInstance, error) {
+	if instance, ok := o.byID[id]; ok {
+		return instance, nil
 	}
 	if got, ok := o.gets[id]; ok {
-		return got.bmi, got.err
+		return got.instance, got.err
 	}
-	bmi, err := f.GetBareMetalInstance(ctx, id)
-	o.gets[id] = bmiGetResult{bmi: bmi, err: err}
-	return bmi, err
+	instance, err := backend.Get(ctx, id)
+	o.gets[id] = instanceGetResult{instance: instance, err: err}
+	return instance, err
 }
 
-func (o *workerObservation) exactOwnedName(co *v1alpha1.ClusterOrder, tenant, name string) (*privatev1.BareMetalInstance, error) {
+func (o *workerObservation) exactOwnedName(co *v1alpha1.ClusterOrder, tenant, name string) (*workerInstance, error) {
 	candidates := o.byName[name]
 	if len(candidates) > 1 {
-		return nil, fmt.Errorf("ambiguous BMI name %q", name)
+		return nil, fmt.Errorf("ambiguous worker instance name %q", name)
 	}
 	if len(candidates) == 0 {
 		return nil, nil
 	}
-	bmi := candidates[0]
-	if err := checkWorkerBMI(co, tenant, name, bmi); err != nil {
+	instance := candidates[0]
+	if err := checkWorkerBMI(co, tenant, name, instance); err != nil {
 		return nil, err
 	}
-	return bmi, nil
+	return instance, nil
 }
 
 func (r *Reconciler) observeWorkerResources(ctx context.Context, co *v1alpha1.ClusterOrder) (*workerObservation, ctrl.Result, error) {
 	filter := fmt.Sprintf(`this.metadata.labels["%s"] == "%s"`, clusterOrderLabel, co.Name)
-	bmis, err := r.instances(co).ListBareMetalInstances(ctx, filter)
+	instances, err := r.instances(co).List(ctx, filter)
 	if err != nil {
-		return nil, ctrl.Result{}, fmt.Errorf("observing worker BMIs: %w", err)
+		return nil, ctrl.Result{}, fmt.Errorf("observing worker instances: %w", err)
 	}
-	o := indexWorkerBMIs(bmis)
+	o := indexWorkerInstances(instances)
 	o.agents, err = r.listAgents(ctx, co)
 	return o, ctrl.Result{}, err
 }
 
-func (r *Reconciler) workerMACResolver(o *workerObservation) MACResolver {
+func (r *Reconciler) workerMACResolver(backend instanceBackend, o *workerObservation) MACResolver {
 	if r.macResolver != nil {
 		return r.macResolver
 	}
-	if o == nil {
-		return r.resolveHostMACs
-	}
+
 	return func(ctx context.Context, id string) []string {
-		bmi, err := o.getBMI(ctx, r.fulfillment, id)
+		instance, err := o.getInstance(ctx, backend, id)
 		if err != nil {
 			return nil
 		}
-		return nicMACs(bmi)
+		return instance.macs
 	}
 }
 
@@ -138,11 +133,11 @@ func (r *Reconciler) observeExistingWorkers(ctx context.Context, co *v1alpha1.Cl
 		// persisted before any side effect and never refreshed, so grace is granted
 		// exactly once and parent age is never used as the registration clock.
 		if candidate.AttemptStartedAt == nil && eligibleForAgentObservation(*candidate) {
-			origin, fromBMI := attemptOrigin(state.bmi, now)
+			origin, fromBMI := attemptOrigin(state.instance, now)
 			candidate.AttemptStartedAt = &origin
 			if !fromBMI {
 				ctrllog.FromContext(ctx).Info("backfilled attempt start for legacy worker",
-					"worker", candidate.Name, "reason", "no usable BMI creation timestamp")
+					"worker", candidate.Name, "reason", "no usable instance creation timestamp")
 			}
 		}
 		workers[i] = *candidate
@@ -169,8 +164,11 @@ func (r *Reconciler) observeExistingWorkers(ctx context.Context, co *v1alpha1.Cl
 // pre-existing worker. The backing BMI's creation timestamp is used when it is
 // plausible; otherwise the supplied observation time is used and the boolean
 // reports that a compatibility fallback happened.
-func attemptOrigin(bmi *privatev1.BareMetalInstance, now time.Time) (metav1.Time, bool) {
-	if ts := bmi.GetMetadata().GetCreationTimestamp(); ts != nil && ts.GetSeconds() > 0 && ts.CheckValid() == nil {
+func attemptOrigin(instance *workerInstance, now time.Time) (metav1.Time, bool) {
+	if instance == nil {
+		return metav1.NewTime(now), false
+	}
+	if ts := instance.GetMetadata().GetCreationTimestamp(); ts != nil && ts.GetSeconds() > 0 && ts.CheckValid() == nil {
 		return metav1.NewTime(ts.AsTime()), true
 	}
 	return metav1.NewTime(now), false
@@ -192,8 +190,8 @@ func (r *Reconciler) observeDeletionWorkers(ctx context.Context, co *v1alpha1.Cl
 		if err != nil {
 			return nil, err
 		}
-		if workers[i].BareMetalInstance.ID == "" && state.bmi != nil {
-			workers[i].BareMetalInstance.ID = state.bmi.GetId()
+		if workers[i].BareMetalInstance.ID == "" && state.instance != nil {
+			workers[i].BareMetalInstance.ID = state.instance.GetId()
 		}
 	}
 	return workers, nil

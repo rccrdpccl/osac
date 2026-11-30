@@ -84,13 +84,13 @@ func (r *Reconciler) rejectWorkerIdentity(co *v1alpha1.ClusterOrder, reason stri
 	return fmt.Errorf("worker ownership: %s", reason)
 }
 
-func checkWorkerBMI(co *v1alpha1.ClusterOrder, tenant, name string, bmi *privatev1.BareMetalInstance) error {
-	if bmi == nil || bmi.GetId() == "" || bmi.GetMetadata().GetTenant() != tenant ||
-		(co.UsesComputeWorkers() && bmi.GetStatus().GetCluster().GetId() != co.Labels[clusterOrderIDLabel]) ||
-		bmi.GetMetadata().GetName() != name ||
-		bmi.GetMetadata().GetAnnotations()["osac.openshift.io/owner-reference"] != "ClusterOrder/"+co.Name ||
-		bmi.GetMetadata().GetLabels()[clusterOrderLabel] != co.Name {
-		return fmt.Errorf("BMI %s is not owned by ClusterOrder %s in tenant %s", bmi.GetId(), co.Name, tenant)
+func checkWorkerBMI(co *v1alpha1.ClusterOrder, tenant, name string, instance *workerInstance) error {
+	if instance == nil || instance.GetId() == "" || instance.GetMetadata().GetTenant() != tenant ||
+		(co.UsesComputeWorkers() && instance.clusterID != co.Labels[clusterOrderIDLabel]) ||
+		instance.GetMetadata().GetName() != name ||
+		instance.GetMetadata().GetAnnotations()["osac.openshift.io/owner-reference"] != "ClusterOrder/"+co.Name ||
+		instance.GetMetadata().GetLabels()[clusterOrderLabel] != co.Name {
+		return fmt.Errorf("worker instance %q is not owned by ClusterOrder %s in tenant %s", name, co.Name, tenant)
 	}
 	return nil
 }
@@ -106,12 +106,12 @@ func validateWorkerBMIReferences(co *v1alpha1.ClusterOrder) error {
 	return nil
 }
 
-func checkRecordedWorkerBMI(co *v1alpha1.ClusterOrder, tenant string, w v1alpha1.WorkerStatus, bmi *privatev1.BareMetalInstance) error {
-	if err := checkWorkerBMI(co, tenant, w.BareMetalInstance.Name, bmi); err != nil {
+func checkRecordedWorkerBMI(co *v1alpha1.ClusterOrder, tenant string, w v1alpha1.WorkerStatus, instance *workerInstance) error {
+	if err := checkWorkerBMI(co, tenant, w.BareMetalInstance.Name, instance); err != nil {
 		return err
 	}
-	if bmi.GetId() != w.BareMetalInstance.ID {
-		return fmt.Errorf("BMI ID does not match the recorded reference")
+	if instance.GetId() != w.BareMetalInstance.ID {
+		return fmt.Errorf("worker instance ID does not match the recorded reference")
 	}
 	return nil
 }

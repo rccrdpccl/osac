@@ -160,7 +160,7 @@ func r08CallCases(err error) []struct {
 } {
 	newClient := func() FulfillmentClient {
 		return NewFulfillmentClient(
-			&fakeBMIClient{err: err, object: &privatev1.BareMetalInstance{}},
+			&fakeBMIClient{err: err, object: &privatev1.BareMetalInstance{}}, nil,
 			&fakeCVClient{err: err, object: &privatev1.ClusterVersion{}},
 			&fakeClustersClient{err: err, object: &privatev1.Cluster{}},
 			&fakeDiskImagesClient{err: err, object: &privatev1.DiskImage{}},
@@ -229,7 +229,7 @@ var _ = Describe("Semantic failures are never classified as service unavailabili
 var _ = It("preserves failure evidence across an unrelated successful call", func() {
 	bmi := &fakeBMIClient{err: status.Error(codes.Unavailable, "down"), object: &privatev1.BareMetalInstance{}}
 	clusters := &fakeClustersClient{object: &privatev1.Cluster{}}
-	c := NewFulfillmentClient(bmi, &fakeCVClient{object: &privatev1.ClusterVersion{}}, clusters,
+	c := NewFulfillmentClient(bmi, nil, &fakeCVClient{object: &privatev1.ClusterVersion{}}, clusters,
 		&fakeDiskImagesClient{object: &privatev1.DiskImage{}},
 		&fakeBMICatalogItemsClient{object: &privatev1.BareMetalInstanceCatalogItem{}},
 		&fakeBMITypesClient{object: &privatev1.BareMetalInstanceType{}})
