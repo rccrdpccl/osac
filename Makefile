@@ -54,6 +54,11 @@
 #                             and watch mode refreshes it on every rebuild)
 #   make osac-dev-watch       `skaffold dev`: prep's initial build, then
 #                             rebuild and redeploy on every source change
+#   make osac-dev-e2e E2E_SUITE=vmaas/sanity
+#                             run an E2E suite against the deployed hub (CaaS
+#                             suites also keep the hosted cluster's DNS records
+#                             current, see hosted-dns.sh); E2E_KEEP=1 leaves
+#                             what the suite creates in place to inspect
 #   make osac-dev-hosted-dns  publish the hosted-cluster DNS records once
 #   make osac-dev-delete      uninstall the release
 #
@@ -70,6 +75,21 @@
 # The steps are destructive and ask before each one; YES=1 answers every prompt
 # and DRY_RUN=1 only prints the commands. TEARDOWN_CLIENT=1 also reverts
 # cluster-tool's client setup, TEARDOWN_FLAVOR=1 also deletes the flavor.
+#
+# `make osac-dev-e2e` runs the pytest suites in tests/e2e against whatever is
+# deployed. Remote CaaS clones use the CI Podman runner on REMOTE_HOST by
+# default so the guest API is reachable. E2E_RUNNER=local forces local pytest.
+# The suite is required, because the prerequisites differ by orders of
+# magnitude: tests/e2e/projects only needs the API, vmaas/sanity needs a VM
+# template and storage, caas/sanity provisions a cluster on the virtual BMHs.
+# Narrow a run with E2E_FILTER (pytest -k), E2E_MARKER (pytest -m, e.g.
+# 'sanity and not requires_caas'), or E2E_ARGS for anything else. The target
+# wires the dev hub's kubeconfig, NS, and an osac CLI built from this worktree;
+# the tests derive the cluster domain and the route hostnames themselves.
+# E2E_KEEP=1 exports OSAC_E2E_KEEP_RESOURCES=true, which the suites that offer
+# the escape hatch read: they delete nothing, log what stays, and the hosted
+# cluster's DNS publisher keeps running so the kept cluster stays reachable.
+# Nothing else is kept, so delete the cluster before the next run.
 #
 # Images go to IMAGE_PREFIX (quay.io/rh_ee_rpiccoli by default) instead of an
 # in-cluster registry, so `podman login quay.io` once. The deploy needs an AAP
@@ -159,6 +179,16 @@ IMAGE_PREFIX            ?= quay.io/rh_ee_rpiccoli
 AAP_LICENSE_FILE        ?=
 # Image tags recorded by osac-dev-prep and replayed by osac-dev-deploy.
 ARTIFACTS_FILE          ?= $(HOME)/.cache/osac-dev/builds.json
+# E2E runner (tools/dev-env/e2e.sh): the suite is required, the selectors and
+# the extra arguments are optional. OSAC_CLI_PATH overrides the CLI built from
+# this worktree (local) or copied from the deployed service (remote container).
+E2E_RUNNER              ?= auto
+E2E_SUITE               ?=
+E2E_FILTER              ?=
+E2E_MARKER              ?=
+E2E_ARGS                ?=
+E2E_REPO                ?=
+OSAC_CLI_PATH           ?=
 SKAFFOLD_ARGS           ?=
 
 export CLUSTER_TOOL SERVER_NAME REMOTE_HOST PULL_SECRET_FILE \
@@ -168,6 +198,13 @@ export CLUSTER_TOOL SERVER_NAME REMOTE_HOST PULL_SECRET_FILE \
 	BMH_LABELS TEST_INFRA_DIR TEST_INFRA_REF TEST_INFRA_REPO TEST_INFRA_UPDATE \
 	BMC_USERNAME BMC_PASSWORD SKAFFOLD IMAGE_PREFIX AAP_LICENSE_FILE ARTIFACTS_FILE
 export OSAC_DEV_FORCE := $(FORCE)
+export E2E_RUNNER := $(E2E_RUNNER)
+export E2E_SUITE := $(E2E_SUITE)
+export E2E_FILTER := $(E2E_FILTER)
+export E2E_MARKER := $(E2E_MARKER)
+export E2E_ARGS := $(E2E_ARGS)
+export E2E_REPO := $(E2E_REPO)
+export OSAC_CLI_PATH := $(OSAC_CLI_PATH)
 # Teardown answers and extras; the scripts read the TEARDOWN_* names.
 export TEARDOWN_YES := $(YES)
 export TEARDOWN_DRY_RUN := $(DRY_RUN)
@@ -186,7 +223,7 @@ export OSAC_DEV_AAP_PROJECT_ARCHIVE_URI := $(OSAC_DEV_AAP_PROJECT_ARCHIVE_URI)
 	osac-dev-dns osac-dev-hosted-dns osac-dev-resize osac-dev-prep \
 	osac-dev-deploy \
 	osac-dev-aap-project \
-	osac-dev-watch osac-dev-delete osac-dev-teardown \
+	osac-dev-watch osac-dev-delete osac-dev-e2e osac-dev-teardown \
 	osac-dev-teardown-bmh \
 	osac-dev-teardown-osac osac-dev-teardown-cluster osac-dev-teardown-dns \
 	osac-dev-teardown-local help
@@ -219,7 +256,7 @@ osac-dev-bmh: ## Create virtual BMHs, or refresh persistent sizing (REPAIR_BMH_S
 osac-dev-dns: ## Route hub names to dnsmasq here and on REMOTE_HOST
 	@$(OSAC_DEV_ENV)/dns.sh
 
-osac-dev-hosted-dns: ## Publish DNS for hosted CaaS orders
+osac-dev-hosted-dns: ## Publish DNS for hosted CaaS orders (once; e2e does it too)
 	@$(OSAC_DEV_ENV)/hosted-dns.sh $(if $(DRY_RUN),--dry-run,)
 
 osac-dev-resize: ## Grow the hub's root disk to DISK_SIZE (osac-dev does this after dns)
@@ -236,6 +273,9 @@ osac-dev-aap-project: ## Serve this worktree as the config-as-code project, prin
 
 osac-dev-watch: ## Rebuild and redeploy OSAC on every change (skaffold dev)
 	@$(OSAC_DEV_ENV)/osac.sh dev $(SKAFFOLD_ARGS)
+
+osac-dev-e2e: ## Run E2E against the hub (E2E_SUITE=, E2E_RUNNER=auto, E2E_FILTER=, E2E_MARKER=, E2E_KEEP=1)
+	@$(OSAC_DEV_ENV)/e2e.sh $(if $(DRY_RUN),--dry-run,)
 
 osac-dev-delete: ## Uninstall the osac Helm release (keeps osac-deps/osac-infra)
 	@$(OSAC_DEV_ENV)/osac.sh delete $(SKAFFOLD_ARGS)
