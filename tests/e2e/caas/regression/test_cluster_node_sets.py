@@ -34,6 +34,7 @@ from tests.e2e.core.helpers import (
     wait_for_cluster_ready,
 )
 from tests.e2e.core.k8s_client import K8sClient
+from tests.e2e.core.keep import keep_resources, note_kept_resources
 from tests.e2e.core.metering import MeteringCollector
 from tests.e2e.core.osac_cli import OsacCLI
 
@@ -53,7 +54,8 @@ def _delete_cluster_and_wait(
     mark_cluster_deleted: Callable[[], None],
 ) -> None:
     """Delete the test Cluster and confirm natural removal."""
-    if not uuid:
+    # A keep-resources debug run deletes nothing; tests/e2e/core/keep.py names what stays.
+    if not uuid or keep_resources():
         return
 
     with contextlib.suppress(subprocess.SubprocessError):
@@ -308,6 +310,11 @@ def test_cluster_create_with_two_node_sets(
         raise
     finally:
         test_failed = sys.exc_info()[0] is not None
+        if keep_resources() and uuid:
+            kept = f"cluster {name} ({uuid}), its two node sets and their workers"
+            if created_target_id:
+                kept += f" and its upgrade target ClusterVersion {created_target_id}"
+            note_kept_resources(kept, remove_with=f"osac delete cluster {uuid}")
         cluster_deleted = cleanup_upgrade_resources(
             cli=cli,
             grpc=grpc,
