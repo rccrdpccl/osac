@@ -1,0 +1,17 @@
+# Rendered by tools/dev-env/aap-project.sh with the release name
+# osac-dev-aap-project and applied with `kubectl apply`, so an existing server
+# and its cached archive are adopted in place. The release name is the object
+# name, the app.kubernetes.io/name label value, and the DNS label of the URL
+# handed to aap.configAsCode.projectArchiveUri, so it must stay stable.
+
+# The osac-aap artifact to run; aap-project.sh always sets it.
+image: ""
+
+# The archive is uploaded onto the volume by aap-project.sh after the server
+# runs; these names must match the script's constants.
+archiveName: osac-aap.tar.gz
+archiveDir: /archive
+port: 8080
+
+# Cache size of the served archive volume.
+storage: 1Gi

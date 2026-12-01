@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ .Release.Name }}
+    app.kubernetes.io/part-of: osac-dev
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Release.Name }}
+        app.kubernetes.io/part-of: osac-dev
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: project-archive
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}
+      containers:
+        - name: archive
+          image: {{ .Values.image | required "aap-project.image is required" }}
+          command:
+            - /usr/bin/python3
+            - -m
+            - http.server
+            - "{{ .Values.port }}"
+            - --directory
+            - "{{ .Values.archiveDir }}"
+          ports:
+            - name: http
+              containerPort: {{ .Values.port }}
+          volumeMounts:
+            - name: project-archive
+              mountPath: {{ .Values.archiveDir }}
+          readinessProbe:
+            exec:
+              command:
+                - /usr/bin/python3
+                - -c
+                - >-
+                  import urllib.request;
+                  urllib.request.urlopen(urllib.request.Request(
+                  "http://127.0.0.1:{{ .Values.port }}/{{ .Values.archiveName }}",
+                  method="HEAD"), timeout=2).close()
+            periodSeconds: 5
+            timeoutSeconds: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi

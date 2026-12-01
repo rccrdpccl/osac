@@ -1,0 +1,5 @@
+apiVersion: v2
+name: aap-project
+description: Serves the osac-aap config-as-code project archive to the dev hub AAP bootstrap
+type: application
+version: 0.1.0
