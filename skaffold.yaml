@@ -7,6 +7,7 @@
 #   make osac-dev-prep       build + push every image, record the tags
 #   make osac-dev-deploy     `skaffold deploy` those tags, wait for the rollout
 #   make osac-dev-watch      prep's build, then rebuild+redeploy on change
+#   make osac-dev            cluster prep, then prep + deploy
 #
 # or, once OSAC_NAMESPACE and OSAC_CLUSTER_DOMAIN are exported,
 # `skaffold dev --default-repo quay.io/<you>` directly.
@@ -30,8 +31,8 @@
 #          cheap: the second half replays the built tags, Helm --wait included.
 #
 # Phase 1 (osac-deps + osac-infra: CRDs, cert-manager, Keycloak, PostgreSQL,
-# Kafka, Metal3) must already be installed on the target hub. The Helm release
-# here only refreshes the application layer.
+# Kafka, Metal3) is NOT part of this file: `make osac-dev` installs it, and
+# `helm upgrade --install` here only refreshes the application layer on top.
 #
 # The osac chart depends on the sibling components through local file:// charts,
 # so osac-installer/charts/osac/charts must be built before Helm renders:
@@ -185,6 +186,33 @@ deploy:
           # attempts keep a transient AAP hiccup recoverable while a real
           # misconfiguration fails in ~3m, where a rerun of make osac-dev-deploy
           # retries immediately instead of waiting out a backoff.
+          # The dev hub serves Assisted Service's discovery ignition through
+          # the OpenShift ingress Route, whose certificate chains to the
+          # cluster-internal CA. Without this the bare-metal worker's fetch
+          # fails TLS verification, InfraEnvReady stays IgnitionPending, no
+          # BareMetalInstance is created, and the CaaS suite times out waiting
+          # for workers. The caas-ci profile sets the same flag for CI hubs
+          # (values/caas-ci/instance.yaml).
+          operator.ignition.trustIngressCA: "true"
+          # The dev hub has no Route 53 zone (no AWS); its DNS is the dev-env
+          # dnsmasq zone routing from `make osac-dev-setup`. The noop DNS
+          # driver makes the cluster-fulfillment AAP jobs skip external DNS
+          # record management instead of failing against Route 53.
+          aap.instanceGroups.clusterFulfillment.config.DNS_CLASS: "dns.noop.dns"
+          # Register the dev fabric manager with the operator. The chart
+          # creates the deployment NetworkClass from global.networking, not
+          # from the AAP cluster-fulfillment environment.
+          operator.networkManagers.enabled: "true"
+          operator.networkManagers.fabricManagers.cudn_net.enabled: "true"
+          # The fulfillment-side BMI controller (BMaaS projection) is off by
+          # default; the CaaS suites exercise it.
+          operator.controllers.bareMetalInstance: "true"
+          # The ClusterOrder provisions a hub-access ServiceAccount in each
+          # hosted cluster; the CaaS feedback path expects it.
+          operator.hubAccess.enabled: "true"
+          # Use the dev fabric manager for virtual BMaaS workers. Keep the
+          # full-ci cudn_evpn Kubernetes manager required for VMaaS.
+          global.networking.fabricManager: "cudn_net"
           aap.bootstrap.backoffLimit: "2"
           # Where the config-as-code project reads the Ansible content the job
           # templates name. Both are empty unless the caller exports them: an

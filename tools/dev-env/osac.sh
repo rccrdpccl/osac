@@ -87,8 +87,9 @@
 # rebuild the chart dependencies even when they look current. FORCE does not
 # bypass Skaffold's build cache: pass --cache-artifacts=false through ARGS.
 #
-# Start with a reachable hub that already has osac-deps and osac-infra
-# (CRDs, Keycloak, PostgreSQL). Point OSAC_DEV_HUB_KUBECONFIG at that hub.
+# Run `make osac-dev` first: the hub must exist, resolve, and carry the
+# osac-deps + osac-infra prerequisites that `helm upgrade` of the osac chart
+# depends on (CRDs, Keycloak, PostgreSQL).
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=common.sh
@@ -137,7 +138,9 @@ Inputs (defaults in common.sh):
 --force / -f    re-upload the license and rebuild the chart dependencies
 --license FILE  AAP subscription manifest (else values/<profile>/license.zip)
 
-Use a reachable OpenShift hub with osac-deps and osac-infra installed.
+Run `make osac-dev` first: it boots or adopts the hub, routes its names here
+and on REMOTE_HOST, installs osac-deps + osac-infra, and emulates the virtual
+BareMetalHosts the CaaS service needs.
 EOF
 }
 
@@ -328,7 +331,7 @@ main() {
 			die "hub kubeconfig ${kubeconfig} not found; set OSAC_DEV_HUB_KUBECONFIG"
 		hub_api_reachable "${kubectl}" "${kubeconfig}" ||
 			die "the hub API at ${kubeconfig} does not answer;
-       set OSAC_DEV_HUB_KUBECONFIG to a reachable OpenShift hub"
+       run 'make osac-dev' first, and 'make osac-dev-dns' when the name does not resolve"
 	fi
 	# Helm, Skaffold and the domain lookup all read KUBECONFIG.
 	if [ -f "${kubeconfig}" ]; then
