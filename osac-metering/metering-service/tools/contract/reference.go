@@ -365,11 +365,11 @@ func writeResources(out *strings.Builder, sources Sources, views []resourceView)
 		"The values below are the ones events carry in `resource_type`: %s.\n\n",
 		strings.Join(resourceTypes, ", "))
 	fmt.Fprintf(out,
-		"The default rule revision is revision `%s`, effective from %s. It is the newest "+
+		"The activation time for revision `%s` is set by the installation. It is the newest "+
 			"revision the chart ships, and it is immutable: a rule change ships as the next "+
 			"revision. This reference documents the newest shipped revision only; earlier "+
 			"revisions stay in the chart and are immutable.\n\n",
-		sources.Revision.Number, sources.Revision.EffectiveAt.Format("2006-01-02T15:04:05Z"))
+		sources.Revision.Number)
 	writeRuleExample(out, sources, views)
 	fmt.Fprintf(out,
 		"A provider that needs different meters ships the next immutable revision with a "+

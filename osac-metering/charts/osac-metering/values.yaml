@@ -8,6 +8,11 @@ image:
 global:
   osacDeploymentId: ""
 
+# Schedule rule revision 0002 (cluster and node-set dimensions on VM compute
+# usage). Empty keeps the installed revisions unchanged. Use a future RFC3339
+# UTC instant and retain it on every subsequent upgrade; revisions are immutable.
+vmWorkerRulesEffectiveAt: ""
+
 database:
   connection: []
 

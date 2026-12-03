@@ -1028,6 +1028,7 @@ const meteringTriggerName = "enforce_metering_fields"
 // functions in migration 125 when a new resource starts recording an owner reference;
 // CheckSchema fails a mapped table whose migration has not attached the attribution triggers.
 var ownerReferences = map[string]string{
+	"compute_instances":    "clusters",
 	"bare_metal_instances": "clusters",
 }
 

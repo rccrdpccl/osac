@@ -429,6 +429,8 @@ metering:
   # OSAC service restarts. This is a list of objects, so the Enclave Wizard
   # renders no control for it; operators set it in values.
   readers: []
+  # Future UTC activation time for VM worker billing dimensions; immutable once set.
+  vmWorkerRulesEffectiveAt: ""
   database:
     connection:
     - secret:

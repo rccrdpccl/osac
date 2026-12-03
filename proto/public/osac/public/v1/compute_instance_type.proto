@@ -23,6 +23,7 @@ import "osac/public/v1/compute_instance_catalog_item_type.proto";
 import "osac/public/v1/compute_instance_common_type.proto";
 import "osac/public/v1/compute_instance_template_type.proto";
 import "osac/public/v1/condition_status_type.proto";
+import "osac/public/v1/cluster_type.proto";
 import "osac/public/v1/disk_image_type.proto";
 import "osac/public/v1/metadata_type.proto";
 import "osac/public/v1/instance_type_type.proto";
@@ -196,6 +197,18 @@ message ComputeInstanceSpec {
 
 // The status contains the details of the compute instance provided by the system.
 message ComputeInstanceStatus {
+  // The cluster the system created this VM worker for. Set once at creation;
+  // absent for standalone compute instances.
+  ClusterLocalReference cluster = 15;
+
+  // Key of the worker's node set in its cluster. Set once at creation.
+  optional string node_set = 16 [
+    (buf.validate.field).string = {
+      max_len: 63,
+      pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+    }
+  ];
+
   // Indicates the overall state of the compute instance.
   ComputeInstanceState state = 1;
 

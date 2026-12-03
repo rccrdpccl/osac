@@ -19,7 +19,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -41,7 +40,6 @@ const (
 	SchemaName = "schema.json"
 
 	rulesDirectory  = "osac-metering/charts/osac-metering/rules"
-	rulesTemplate   = "osac-metering/charts/osac-metering/templates/rules.yaml"
 	chartValuesFile = "osac-metering/charts/osac-metering/values.yaml"
 	schemaDirectory = "osac-metering/schema"
 )
@@ -95,11 +93,9 @@ func LoadSources(repoRoot string) (Sources, error) {
 	if err != nil {
 		return Sources{}, fmt.Errorf("reading the default rule revision: %w", err)
 	}
-	effectiveAt, err := revisionEffectiveAt(repoRoot, number)
-	if err != nil {
-		return Sources{}, err
-	}
-	revision, err := rules.Parse(rules.NamePrefix+number, effectiveAt, string(metersYAML))
+	// Activation is scheduled per installation. Only the meter definitions,
+	// not this placeholder instant, are part of the generated reference.
+	revision, err := rules.Parse(rules.NamePrefix+number, "1970-01-01T00:00:00Z", string(metersYAML))
 	if err != nil {
 		return Sources{}, fmt.Errorf("reading the default rule revision: %w", err)
 	}
@@ -167,37 +163,6 @@ func latestRevision(directory string) (number, metersPath string, err error) {
 		return "", "", fmt.Errorf("no <NNNN>-meters.yaml rule revision in %s", rulesDirectory)
 	}
 	return number, filepath.Join(directory, number+"-meters.yaml"), nil
-}
-
-// revisionEffectiveAt reads a rule revision's effective time from the chart template that
-// ships it. The meters document holds the meters alone; the time lives with the ConfigMap.
-func revisionEffectiveAt(repoRoot, number string) (string, error) {
-	path := filepath.Join(repoRoot, rulesTemplate)
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("reading %s: %w", rulesTemplate, err)
-	}
-	name := "name: " + rules.NamePrefix + number
-	inRevision := false
-	for _, line := range strings.Split(string(content), "\n") {
-		trimmed := strings.TrimSpace(line)
-		switch {
-		case trimmed == "---":
-			inRevision = false
-		case strings.HasPrefix(trimmed, "name: "+rules.NamePrefix):
-			inRevision = trimmed == name
-		case inRevision && strings.HasPrefix(trimmed, "effective_at:"):
-			value := strings.TrimSpace(strings.TrimPrefix(trimmed, "effective_at:"))
-			value = strings.Trim(value, `"'`)
-			if value == "" {
-				return "", fmt.Errorf("%s: %s has an empty effective_at", rulesTemplate, name)
-			}
-			return value, nil
-		}
-	}
-	return "", fmt.Errorf(
-		"%s: no effective_at for %s%s", rulesTemplate, rules.NamePrefix, number,
-	)
 }
 
 // schemaFilePath is the repository path of the schema module, for the source-file note in the

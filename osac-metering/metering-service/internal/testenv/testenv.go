@@ -139,12 +139,18 @@ func NewProducer(t *testing.T) sarama.SyncProducer {
 // tests bill under what an installation gets and the two can never drift.
 func DefaultMetersYAML(t *testing.T) string {
 	t.Helper()
+	return RevisionMetersYAML(t, "0001")
+}
+
+// RevisionMetersYAML reads the actual meter definitions shipped for a revision.
+func RevisionMetersYAML(t *testing.T, number string) string {
+	t.Helper()
 	_, thisFile, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("cannot locate the testenv source file")
 	}
 	chartPath := filepath.Join(
-		filepath.Dir(thisFile), "..", "..", "..", "charts", "osac-metering", "rules", "0001-meters.yaml",
+		filepath.Dir(thisFile), "..", "..", "..", "charts", "osac-metering", "rules", number+"-meters.yaml",
 	)
 	content, err := os.ReadFile(chartPath)
 	if err != nil {

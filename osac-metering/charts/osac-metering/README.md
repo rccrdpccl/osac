@@ -1,8 +1,7 @@
 # osac-metering chart
 
 Deploys the OSAC metering service, the echo and M360 provider adapters,
-and the rule revision 0001 ConfigMap with the admission policy that
-protects it.
+and immutable meter rule revisions with the admission policy that protects them.
 
 ## Values
 
@@ -100,6 +99,27 @@ by adding a new revision with a future `effective_at` and restarting
 metering; never by editing an existing one. The admission policy
 `osac-metering-protect-rules` denies deleting a revision, because metering
 refuses to start when a revision it has used is missing.
+
+Revision `0002` adds `cluster` and `node_set` dimensions to the existing VM
+compute meter. Standalone VMs omit both. The cluster READY gate on worker
+usage comes from the owner reference, not from these optional dimensions.
+
+**Before upgrading a provider with custom rules**, check *every retained
+revision*, not just the active one. A revision with a ComputeInstance meter
+that inherits its gate (the default) must also define a Cluster meter, just
+as for BareMetalInstance. Compute-only rules with an explicit
+`turns_billable_once_from: self` remain valid. If a retained revision does not
+satisfy this constraint, do not roll out this change or edit the immutable
+history: metering will reject it on startup. The shipped 0001 satisfies it.
+
+To enable the dimensions, set `vmWorkerRulesEffectiveAt` to a future RFC3339
+UTC instant (YYYY-MM-DDTHH:MM:SSZ). With the platform chart, set
+`metering.vmWorkerRulesEffectiveAt`. Upgrade the metering service before adding
+the revision so its periodic rule reload recognizes the new dimensions. Keep the same
+value on subsequent upgrades. The chart leaves this unset rather than imposing
+a backdated revision on installations that have already billed. If your
+installation already uses revision 0002 for provider-specific rules, leave
+this setting empty and add the two dimensions to your next provider revision.
 
 ## Escape hatch: removing a backdated revision
 

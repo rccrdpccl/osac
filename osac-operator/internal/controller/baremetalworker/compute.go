@@ -62,6 +62,7 @@ func (s computeStrategy) Create(ctx context.Context, co *v1alpha1.ClusterOrder, 
 		Spec: spec.Build(),
 		Status: privatev1.ComputeInstanceStatus_builder{
 			Cluster: privatev1.ClusterLocalReference_builder{Id: cluster.GetId()}.Build(),
+			NodeSet: &nr.NodeSet,
 		}.Build(),
 	}.Build()
 	created, err := s.fulfillment.CreateComputeInstance(ctx, vm)

@@ -355,7 +355,9 @@ var _ = Describe("Compute instances server", func() {
 						},
 					}.Build(),
 					Status: publicv1.ComputeInstanceStatus_builder{
-						State: publicv1.ComputeInstanceState_COMPUTE_INSTANCE_STATE_STARTING,
+						State:   publicv1.ComputeInstanceState_COMPUTE_INSTANCE_STATE_STARTING,
+						Cluster: publicv1.ClusterLocalReference_builder{Id: "not-the-owner"}.Build(),
+						NodeSet: proto.String("workers"),
 						LastProvisioningFailure: publicv1.ComputeInstanceProvisioningFailure_builder{
 							Reason:  publicv1.ComputeInstanceProvisioningFailureReason_COMPUTE_INSTANCE_PROVISIONING_FAILURE_REASON_TIMED_OUT,
 							Message: "The provisioning attempt timed out.", Attempt: 2, ObservedAt: timestamppb.Now(),
@@ -383,7 +385,31 @@ var _ = Describe("Compute instances server", func() {
 			Expect(object.GetStatus().GetState()).To(Equal(publicv1.ComputeInstanceState_COMPUTE_INSTANCE_STATE_UNSPECIFIED))
 			Expect(object.GetStatus().GetComputeNetworkAttachmentStatuses()).To(BeEmpty())
 			Expect(object.GetStatus().GetVolumes()).To(BeEmpty())
+			Expect(object.GetStatus().HasCluster()).To(BeFalse())
+			Expect(object.GetStatus().HasNodeSet()).To(BeFalse())
 			Expect(object.GetStatus().HasLastProvisioningFailure()).To(BeFalse())
+		})
+
+		It("returns private worker attribution on a public read", func() {
+			createTemplate("general.small")
+			cluster := seedClusterInProject("")
+			created, err := server.delegate.Create(ctx, privatev1.ComputeInstancesCreateRequest_builder{
+				Object: privatev1.ComputeInstance_builder{
+					Metadata: privatev1.Metadata_builder{Name: "worker"}.Build(),
+					Spec: privatev1.ComputeInstanceSpec_builder{
+						Template: privatev1.ComputeInstanceTemplateReference_builder{Id: "general.small"}.Build(),
+					}.Build(),
+					Status: privatev1.ComputeInstanceStatus_builder{
+						Cluster: privatev1.ClusterLocalReference_builder{Id: cluster.GetId()}.Build(),
+						NodeSet: new("workers"),
+					}.Build(),
+				}.Build(),
+			}.Build())
+			Expect(err).NotTo(HaveOccurred())
+			got, err := server.Get(ctx, publicv1.ComputeInstancesGetRequest_builder{Id: created.GetObject().GetId()}.Build())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.GetObject().GetStatus().GetCluster().GetId()).To(Equal(cluster.GetId()))
+			Expect(got.GetObject().GetStatus().GetNodeSet()).To(Equal("workers"))
 		})
 
 		DescribeTable("Returns the latest provisioning failure through public reads",
@@ -1135,6 +1161,8 @@ var _ = Describe("Compute instances server", func() {
 				Expect(statusObject.GetComputeNetworkAttachmentStatuses()[0].GetSubnetRef()).To(Equal("test-subnet"))
 				Expect(statusObject.GetComputeNetworkAttachmentStatuses()[0].GetIpAddress()).To(Equal("192.0.2.10"))
 			},
+			Entry("Rejects the worker cluster", "status.cluster", "status.cluster is output-only"),
+			Entry("Rejects the worker node set", "status.node_set", "status.node_set is output-only"),
 			Entry("Rejects the whole status", "status", "status is output-only"),
 			Entry("Rejects the state", "status.state", "status.state is output-only"),
 			Entry("Rejects the state transition time", "status.state_transition_time", "status.state_transition_time is output-only"),

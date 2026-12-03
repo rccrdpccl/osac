@@ -1841,6 +1841,12 @@
           },
           "additionalProperties": false
         },
+        "vmWorkerRulesEffectiveAt": {
+          "type": "string",
+          "description": "Future UTC instant to activate meter revision 0002 for VM cluster and node-set dimensions. Leave empty to keep existing rules. Once set, retain the same timestamp on upgrades.",
+          "default": "",
+          "pattern": "^(|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$"
+        },
         "readers": {
           "type": "array",
           "description": "Outside systems that read every tenant's heartbeat topics. Each entry names one reader and no tenant, and renders one Strimzi KafkaUser with a read and describe ACL on the osac.metering.heartbeat. topic prefix and a read ACL on a consumer group named after the reader. The prefix covers tenants created after the grant. Grant and revoke a reader with a helm upgrade; neither restarts metering. Set through values; the Enclave Wizard renders no control for this list, so operators add entries in their values file",

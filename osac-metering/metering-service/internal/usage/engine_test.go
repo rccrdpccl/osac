@@ -190,6 +190,43 @@ func TestComputeInstanceBillsOnlyRunning(t *testing.T) {
 	})
 }
 
+func TestVMWorkerComputeUsage(t *testing.T) {
+	revision, err := rules.Parse(rules.NamePrefix+"0002", base.Format(time.RFC3339), testenv.RevisionMetersYAML(t, "0002"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners, err := usage.RegistryOwners()
+	if err != nil {
+		t.Fatal(err)
+	}
+	calc, err := usage.NewCalculator([]rules.Revision{revision}, "us-east", owners)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm := []database.Fact{
+		created("ComputeInstance", "vm", base),
+		state("ComputeInstance", "vm", base, "RUNNING"),
+	}
+	until := at(2 * time.Minute)
+	expectPieces(t, calc, vm, until, []string{
+		"ComputeInstance compute 10:00:00.000000..10:02:00.000000 rate=1000000 micro=120000000 " +
+			`pending=false dims={"deployment":"us-east","meter_type":"second","tenant":"acme"}`,
+	})
+	vm = append(vm, fact("ComputeInstance", "vm", "status.cluster", base, "c"),
+		fact("ComputeInstance", "vm", "status.node_set", base, "workers"))
+	kind, id, ok := calc.OwnerOf("ComputeInstance", vm)
+	if !ok || kind != "Cluster" || id != "c" {
+		t.Fatalf("unexpected owner: %s %s (found=%v)", kind, id, ok)
+	}
+	root := clusterRoot(id, created(kind, id, base), state(kind, id, base, "PROGRESSING"))
+	expectWorkerPieces(t, calc, vm, root, until, nil)
+	root.Facts = append(root.Facts, state(kind, id, at(time.Minute), "READY"))
+	expectWorkerPieces(t, calc, vm, root, until, []string{
+		"ComputeInstance compute 10:00:00.000000..10:02:00.000000 rate=1000000 micro=120000000 " +
+			`pending=false dims={"cluster":"c","deployment":"us-east","meter_type":"second","node_set":"workers","tenant":"acme"}`,
+	})
+}
+
 func TestComputeInstanceStopsAtNonRunningStates(t *testing.T) {
 	calculator := defaultCalculator(t)
 	for _, terminal := range []string{"STOPPED", "PAUSED", "FAILED", "DELETING"} {
@@ -552,6 +589,7 @@ func TestRuleActivationDoesNotCountPreviouslyNonBillableTime(t *testing.T) {
   meter: compute
   unit: second
   billable_when:
+    turns_billable_once_from: self
     states: [RUNNING, PAUSED]
   dimensions: [instance_type]
 `))
@@ -615,6 +653,7 @@ func TestBillableRunCrossingRevisionBoundaryBillsItsFullSum(t *testing.T) {
   meter: compute
   unit: second
   billable_when:
+    turns_billable_once_from: self
     states: [RUNNING, PAUSED]
   dimensions: [instance_type]
 `))
@@ -665,6 +704,7 @@ func TestBillingFieldChangesSplitTheMeter(t *testing.T) {
   meter: compute
   unit: second
   billable_when:
+    turns_billable_once_from: self
     states: [RUNNING]
 `)
 		facts := []database.Fact{
@@ -707,6 +747,7 @@ func TestBillingFieldChangesSplitTheMeter(t *testing.T) {
   meter: compute
   unit: second
   billable_when:
+    turns_billable_once_from: self
     states: [RUNNING]
   dimensions: [instance_type]
 `)
@@ -730,6 +771,7 @@ func TestBillingFieldChangesSplitTheMeter(t *testing.T) {
   meter: weighted
   unit: second
   billable_when:
+    turns_billable_once_from: self
     states: [RUNNING]
   multiplier: instance_type
 `)
@@ -906,6 +948,7 @@ func TestRevisionChangeSplitsUsage(t *testing.T) {
   meter: compute
   unit: second
   billable_when:
+    turns_billable_once_from: self
     states: [RUNNING, PAUSED]
   dimensions: [instance_type]
 `

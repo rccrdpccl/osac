@@ -553,6 +553,7 @@ var _ = Describe("BareMetalWorkerReconciler direct shared worker template", Labe
 		Expect(vm.vm.GetSpec().GetUserDataSource().GetInline()).NotTo(BeEmpty())
 		Expect(vm.vm.GetMetadata().GetTenant()).To(Equal("tenant1"))
 		Expect(vm.vm.GetStatus().GetCluster().GetId()).To(Equal("ci-cluster"))
+		Expect(vm.vm.GetStatus().GetNodeSet()).To(Equal(nr.NodeSet))
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(co), co)).To(Succeed())
 		Expect(co.Status.Workers).To(HaveLen(1))
 		Expect(co.Status.Workers[0].Kind).To(Equal("ComputeInstance"))

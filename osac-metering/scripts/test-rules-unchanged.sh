@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The shipped rule revision 0001 must never change after release. The ConfigMap
+# Shipped rule revisions must never change after release. Each ConfigMap
 # is immutable, the admission policy blocks deleting it, and metering refuses
 # to start when its database record no longer matches the file, so an edit to a
 # released revision wedges every upgrade on every installed cluster. A rule
@@ -43,18 +43,12 @@ if [[ -z "$latest" ]]; then
 	exit 0
 fi
 
-if git diff --quiet "$latest" -- "$file"; then
-	echo "Rule revision 0001 is unchanged since $latest."
-	exit 0
-fi
-
-echo "ERROR: $file changed since the released tag $latest." >&2
-echo "" >&2
-echo "A released rule revision is immutable history:" >&2
-echo "  - Kubernetes rejects any update to the immutable ConfigMap," >&2
-echo "  - the admission policy blocks deleting it," >&2
-echo "  - metering refuses to start when its database record no longer matches." >&2
-echo "" >&2
-echo "Ship the change as the next revision number instead: copy the file to" >&2
-echo "0002-meters.yaml, give it a later effective_at, and leave 0001 as it was." >&2
-exit 1
+# Pin every revision shipped by that release, not just the first. New files
+# are allowed; edits and removals of released revisions are not.
+while IFS= read -r released; do
+	if ! git diff --quiet "$latest" -- "$released"; then
+		echo "ERROR: released rule revision $released changed since $latest." >&2
+		exit 1
+	fi
+done < <(git ls-tree -r --name-only "$latest" -- "${file%/*}" | grep -E '/[0-9]{4}-meters\.yaml$')
+echo "Rule revisions shipped by $latest are unchanged."

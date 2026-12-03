@@ -1,6 +1,6 @@
 # OSAC metering usage event contract
 
-This contract covers the usage events OSAC metering publishes: 6 resource types and 7 meters, as rule revision 0001 defines them. The raw event log, the failed-record topics, and the usage database stay internal. Only the per-tenant usage topics and the events on them are part of this contract.
+This contract covers the usage events OSAC metering publishes: 6 resource types and 7 meters, as rule revision 0002 defines them. The raw event log, the failed-record topics, and the usage database stay internal. Only the per-tenant usage topics and the events on them are part of this contract.
 
 It is generated from the metering field registry, the default rule revision the chart ships, and the published schema files. Do not edit it by hand.
 
@@ -119,14 +119,14 @@ The billable line that `component` names is listed in the Component column of ea
 
 The values below are the ones events carry in `resource_type`: `bare_metal_instance`, `cluster_order`, `compute_instance`, `external_ip`, `nat_gateway`, `volume`.
 
-The default rule revision is revision `0001`, effective from 1970-01-01T00:00:00Z. It is the newest revision the chart ships, and it is immutable: a rule change ships as the next revision. This reference documents the newest shipped revision only; earlier revisions stay in the chart and are immutable.
+The activation time for revision `0002` is set by the installation. It is the newest revision the chart ships, and it is immutable: a rule change ships as the next revision. This reference documents the newest shipped revision only; earlier revisions stay in the chart and are immutable.
 
 ### Rule example
 
-This is the default revision `0001` that the chart ships, copied from its rule file. The table and key legend below explain the values.
+This is the default revision `0002` that the chart ships, copied from its rule file. The table and key legend below explain the values.
 
 ```yaml
-# Default meters, revision 0001. FAILED is never billable. Allocation meters
+# VM worker attribution, revision 0002. FAILED is never billable. Allocation meters
 # bill through DELETING until physical deletion. Volume capacity multiplies by
 # the provisioned GiB. Every meter also sends deployment, tenant, project,
 # catalog item, template, and meter type dimensions.
@@ -135,7 +135,7 @@ This is the default revision `0001` that the chart ships, copied from its rule f
   unit: second
   billable_when:
     states: [RUNNING]
-  dimensions: [instance_type, image, boot_disk_size_gib]
+  dimensions: [instance_type, image, boot_disk_size_gib, cluster, node_set]
 
 - resource: Cluster
   meter: control_plane
@@ -211,9 +211,9 @@ The rule file names each resource by its proto message; events carry the wire va
 | `multiplier` | A tracked field the quantity is multiplied by. Omitted means 1. |
 | `dimensions` | The YAML entries are keys in `billing_dimensions`; each resource section lists the tracked field the value comes from. |
 
-A provider that needs different meters ships the next immutable revision with a later effective date; the chart ships revision `0001`. See [the metering chart rules](../../charts/osac-metering/rules/).
+A provider that needs different meters ships the next immutable revision with a later effective date; the chart ships revision `0002`. See [the metering chart rules](../../charts/osac-metering/rules/).
 
-`Multiplier` names the tracked field metering has already multiplied into `usage.quantity`, or `none`. A reader must not apply it again. In revision `0001`, these meters use a multiplier: Volume `capacity` by `provisioned_size_gib`. A 100 GiB volume's quantity is already multiplied by 100.
+`Multiplier` names the tracked field metering has already multiplied into `usage.quantity`, or `none`. A reader must not apply it again. In revision `0002`, these meters use a multiplier: Volume `capacity` by `provisioned_size_gib`. A 100 GiB volume's quantity is already multiplied by 100.
 
 Every usage event also carries these identity dimensions in `billing_dimensions`, besides the meter's own dimensions:
 
@@ -284,15 +284,17 @@ Proto message `osac.private.v1.ComputeInstance`.
 
 | Meter | Component | Unit | Bills while | Turns billable once | Multiplier | Dimensions |
 |---|---|---|---|---|---|---|
-| `compute` | `compute` | `second` | RUNNING | none | none | `boot_disk_size_gib`, `image`, `instance_type` |
+| `compute` | `compute` | `second` | RUNNING | none | none | `boot_disk_size_gib`, `cluster`, `image`, `instance_type`, `node_set` |
 
 Dimensions:
 
 | Dimension | Value from |
 |---|---|
 | `boot_disk_size_gib` | `spec.boot_disk.size_gib` |
+| `cluster` | `status.cluster` |
 | `image` | `spec.disk_image` |
 | `instance_type` | `status.instance_type` |
+| `node_set` | `status.node_set` |
 
 Tracked fields:
 
@@ -301,7 +303,9 @@ Tracked fields:
 | `spec.boot_disk.size_gib` | constant | none | none |
 | `spec.catalog_item` | constant | none | none |
 | `spec.disk_image` | constant | none | none |
+| `status.cluster` | fixed_once_set | none | `Cluster` |
 | `status.instance_type` | varies | `status.instance_type_transition_time` | none |
+| `status.node_set` | fixed_once_set | none | none |
 | `status.state` | varies | `status.state_transition_time` | none |
 
 ### External IP (`external_ip`)

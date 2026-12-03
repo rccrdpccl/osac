@@ -11,19 +11,21 @@ cd "$(dirname "$0")/.."
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-# The first document of the render is the revision ConfigMap.
+# The revision documents precede the admission policy. Compare both maps,
+# not the policy (which legitimately carries the chart version).
 config_map() {
-	awk 'NR > 1 && /^---$/ {exit} {print}' "$1"
+	awk '/^kind: ValidatingAdmissionPolicy$/ {exit} {print}' "$1"
 }
+schedule=(--set-string vmWorkerRulesEffectiveAt=2030-01-01T00:00:00Z)
 
-helm template test charts/osac-metering --show-only templates/rules.yaml > "$tmp/current.yaml"
+helm template test charts/osac-metering --show-only templates/rules.yaml "${schedule[@]}" > "$tmp/current.yaml"
 
 cp -r charts/osac-metering "$tmp/bumped"
 # Rewrite the chart version without sed -i: its argument handling differs between GNU and
 # BSD sed, and make test runs this script on both.
 sed 's/^version: .*/version: 9.9.9/' "$tmp/bumped/Chart.yaml" > "$tmp/bumped/Chart.yaml.tmp"
 mv "$tmp/bumped/Chart.yaml.tmp" "$tmp/bumped/Chart.yaml"
-helm template test "$tmp/bumped" --show-only templates/rules.yaml > "$tmp/bumped.yaml"
+helm template test "$tmp/bumped" --show-only templates/rules.yaml "${schedule[@]}" > "$tmp/bumped.yaml"
 
 config_map "$tmp/current.yaml" > "$tmp/current-configmap.yaml"
 config_map "$tmp/bumped.yaml" > "$tmp/bumped-configmap.yaml"
@@ -35,7 +37,7 @@ if ! diff -u "$tmp/current-configmap.yaml" "$tmp/bumped-configmap.yaml"; then
 	exit 1
 fi
 
-grep -qx 'immutable: true' "$tmp/current-configmap.yaml" || {
+[[ "$(grep -cx 'immutable: true' "$tmp/current-configmap.yaml")" == 2 ]] || {
 	echo "The revision ConfigMap must stay natively immutable." >&2
 	exit 1
 }

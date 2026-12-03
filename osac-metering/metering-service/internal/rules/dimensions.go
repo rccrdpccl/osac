@@ -16,6 +16,8 @@ var dimensionFields = map[string]map[string]string{
 	"ComputeInstance": {
 		"instance_type":      "status.instance_type",
 		"image":              "spec.disk_image",
+		"cluster":            "status.cluster",
+		"node_set":           "status.node_set",
 		"boot_disk_size_gib": "spec.boot_disk.size_gib",
 	},
 	"Cluster": {

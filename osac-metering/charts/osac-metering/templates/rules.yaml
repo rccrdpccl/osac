@@ -34,6 +34,28 @@ data:
   meters.yaml: |
 {{ .Files.Get "rules/0001-meters.yaml" | indent 4 }}
 ---
+{{- with .Values.vmWorkerRulesEffectiveAt }}
+{{- $_ := mustToDate "2006-01-02T15:04:05Z" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: osac-metering-rules-0002
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ include "osac-metering.name" $ }}
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+    app.kubernetes.io/component: metering
+    osac.openshift.io/metering-rules: ""
+  annotations:
+    "helm.sh/resource-policy": keep
+immutable: true
+data:
+  effective_at: {{ . | quote }}
+  meters.yaml: |
+{{ $.Files.Get "rules/0002-meters.yaml" | indent 4 }}
+---
+{{- end }}
 {{- /*
 Rule revisions are the record of what was billed under which rules. Deleting
 one would make metering refuse to start, so deletion is denied. Editing is
