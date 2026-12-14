@@ -15,12 +15,10 @@ import (
 )
 
 type workerNetworkProof struct {
-	mac            string
-	leaseAddress   string
-	networkReadyAt time.Time
-	provisionReady time.Time
-	bmiReady       bool
-	bindingReady   bool
+	mac          string
+	leaseAddress string
+	bmiReady     bool
+	bindingReady bool
 }
 
 // freshWorkerNetworkProof bypasses the reconcile snapshot for the final Agent
@@ -98,7 +96,6 @@ func workerProvisioningProof(bmi *privatev1.BareMetalInstance, proof workerNetwo
 	if transition == nil || !transition.IsValid() || transition.AsTime().IsZero() {
 		return proof, false, nil
 	}
-	proof.provisionReady = transition.AsTime()
 	return proof, true, nil
 }
 
@@ -110,7 +107,6 @@ func workerTenantNetworkProof(
 	if handoff == nil || !handoff.IsValid() || handoff.AsTime().IsZero() {
 		return proof, false, nil
 	}
-	proof.networkReadyAt = handoff.AsTime()
 	discovered := bmi.GetStatus().GetIpDiscoveryCompleteAt()
 	if discovered == nil || !discovered.IsValid() || co.Spec.NetworkAttachment == nil ||
 		co.Spec.NetworkAttachment.SubnetRef == "" {
@@ -266,40 +262,4 @@ func agentMatchesWorkerLease(agent *unstructured.Unstructured, mac, lease string
 		}
 	}
 	return false
-}
-
-func registrationDeadline(
-	worker v1alpha1.WorkerStatus,
-	evidence workerNetworkProof,
-	managementReady time.Time,
-	apiRecordsPublished *time.Time,
-	providerNetworking bool,
-) *metav1.Time {
-	latest := managementReady
-	networkReady := evidence.networkReadyAt
-	if !providerNetworking {
-		networkReady = evidence.provisionReady
-	}
-	if networkReady.IsZero() || managementReady.IsZero() {
-		return worker.RegistrationDeadline
-	}
-	if networkReady.After(latest) {
-		latest = networkReady
-	}
-	if providerNetworking {
-		if apiRecordsPublished == nil || apiRecordsPublished.IsZero() {
-			return worker.RegistrationDeadline
-		}
-		if apiRecordsPublished.After(latest) {
-			latest = *apiRecordsPublished
-		}
-	}
-	if worker.AttemptStartedAt != nil && worker.AttemptStartedAt.After(latest) {
-		latest = worker.AttemptStartedAt.Time
-	}
-	deadline := metav1.NewTime(latest.Add(agentRegistrationTimeout))
-	if worker.RegistrationDeadline != nil && !deadline.After(worker.RegistrationDeadline.Time) {
-		return worker.RegistrationDeadline
-	}
-	return &deadline
 }

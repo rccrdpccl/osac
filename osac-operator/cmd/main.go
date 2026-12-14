@@ -523,6 +523,7 @@ func setupClusterControllers(
 		os.Getenv(envClusterOrderNamespace),
 	)
 	baremetalworkerReconciler.NetworkingProvisioningEnabled = networkingProvisioningEnabled()
+	baremetalworkerReconciler.SetAgentRegistrationTimeoutsFromEnv()
 	// The MAC-driven worker NMStateConfig producer is not part of this change
 	// yet; keep the approval gate off until it ships.
 	baremetalworkerReconciler.SetWorkerNetworkConfigGate(false)

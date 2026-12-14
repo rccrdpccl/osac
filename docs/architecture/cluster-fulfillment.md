@@ -405,24 +405,27 @@ an error, Get or re-observation. A pre-existing worker is migrated once from the
 backing BareMetalInstance's creation timestamp when usable, otherwise from one
 observation-time origin.
 
-Replacing a reserved host is reserved for the one failure a replacement can fix:
-the host never presented itself. The registration bound is evaluated in three
-classes from durable status only.
+An eligible worker has until `attemptStartedAt + effective timeout` to present
+its Agent. If no Agent is observed at expiry, the operator marks the attempt
+failed and uses the existing cleanup and retry flow, even if networking is
+still pending. Publication, DNS and network handoff gate binding, not the clock.
+A CaaS worker with an observed Agent blocked on binding stalls instead of
+being replaced.
 
-| Situation | Clock | Bound | Result | Host replaced |
-| --- | --- | --- | --- | --- |
-| No Agent observed | `registrationDeadline`, derived from management publication, network handoff and API DNS publication | 30m | `Failed` / `AgentRegistrationTimeout` | yes |
-| Agent observed, a binding prerequisite is unmet | none | none | stays `WaitingForAgent`, `WorkersStalled=True` with `BindingPrerequisiteUnmet:<reason>` | no |
-| Prerequisites never observable | `attemptStartedAt` | 60m | stays `WaitingForAgent`, `WorkersStalled=True` with `PrerequisitesNotObservable` | no |
+For in-flight CaaS attempts, the next check uses the original attempt start,
+not a later `registrationDeadline` written by an older operator. A worker
+already past its limit can therefore fail on the first reconcile after upgrade.
+Each retry gets a fresh attempt start; this is not a limit on total order time.
 
-The registration deadline therefore starts only after the prerequisites are
-observable, and no clock is derived from the parent ClusterOrder's age or a
-failure timestamp, so a worker added to an old order and a retry attempt each get
-their full interval. Once recorded, the deadline is monotonic: a later
-prerequisite regression does not stop it counting. Non-CaaS (legacy) orders keep
-the single 30m window from `attemptStartedAt`.
+The window is configured through the
+OSAC operator's `OSAC_CLUSTER_WORKERS_AGENT_REGISTRATION_TIMEOUT` environment
+variable (default 60m) with per-instance-type
+`OSAC_CLUSTER_WORKERS_AGENT_REGISTRATION_TIMEOUT_OVERRIDES`, exposed by the
+operator Helm chart as `agentRegistration.timeout` and
+`agentRegistration.timeoutByInstanceType`, so physical profiles whose Metal3
+inspection, provisioning and boot exceed the default can get a longer window.
 
-An observed Agent keeps the host because management publication, API DNS,
+On CaaS orders an observed Agent keeps the host because management publication, API DNS,
 network proof, NMState and the registry probe are cluster-side gates that another
 host cannot satisfy. The waiting worker records `stallReason` and `stalledSince`,
 the ClusterOrder reports the `WorkersStalled` condition, and one warning event is

@@ -293,7 +293,7 @@ var _ = It("persists a timeout transition when a later bind fails", func() {
 	}
 	co := &v1alpha1.ClusterOrder{ObjectMeta: metav1.ObjectMeta{Name: "order", Namespace: "osac", CreationTimestamp: metav1.Now()}}
 	expired := newWorkerStatus("standard", "standard", "worker-a", "worker-a-id", workerPhaseWaitingForAgent)
-	started := metav1.NewTime(time.Now().Add(-agentRegistrationTimeout - time.Minute))
+	started := metav1.NewTime(time.Now().Add(-defaultAgentRegistrationTimeout - time.Minute))
 	expired.AttemptStartedAt = &started
 	binding := newWorkerStatus("standard", "standard", "worker-b", "worker-b-id", workerPhaseWaitingForAgent)
 	observation := indexWorkerBMIs(nil)
@@ -502,9 +502,9 @@ var _ = It("applies inclusive timeout, retry and healthy-reset clock boundaries"
 		now  time.Time
 		want string
 	}{
-		{"just before timeout", base.Add(agentRegistrationTimeout - time.Second), workerPhaseWaitingForAgent},
-		{"exact timeout", base.Add(agentRegistrationTimeout), workerPhaseFailed},
-		{"just after timeout", base.Add(agentRegistrationTimeout + time.Second), workerPhaseFailed},
+		{"just before timeout", base.Add(defaultAgentRegistrationTimeout - time.Second), workerPhaseWaitingForAgent},
+		{"exact timeout", base.Add(defaultAgentRegistrationTimeout), workerPhaseFailed},
+		{"just after timeout", base.Add(defaultAgentRegistrationTimeout + time.Second), workerPhaseFailed},
 	} {
 		By(tt.name)
 		func() {
@@ -604,10 +604,10 @@ var _ = It("records Agent timeout and readiness observations once", func() {
 
 var _ = It("reports an unavailable worker registry result with its image context", func() {
 	fixed := metav1.NewTime(time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC))
-	deadline := metav1.NewTime(fixed.Add(agentRegistrationTimeout))
+	deadline := metav1.NewTime(fixed.Add(defaultAgentRegistrationTimeout))
 	image := "registry.example.test/ocp/release:4.22.0"
 	w := newWorkerStatus("standard", "standard", "worker", "worker-id", workerPhaseWaitingForAgent)
-	w.RegistrationDeadline = &deadline
+	w.AttemptStartedAt = &fixed
 	w.RegistryAccessReady = &metav1.Condition{
 		Type: registryprobe.ConditionType, Status: metav1.ConditionFalse, Reason: "ProbePending",
 		Message: "Tenant worker image source is waiting to pull " + image,
@@ -634,79 +634,28 @@ var _ = It("reports an unavailable worker registry result with its image context
 	Expect(got[0].LastFailureMessage).To(ContainSubstring(image))
 })
 
-var _ = It("enforces a stored registration deadline while publication is unready", func() {
-	fixed := metav1.NewTime(time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC))
-	deadline := metav1.NewTime(fixed.Add(agentRegistrationTimeout))
-	w := newWorkerStatus("standard", "standard", "worker", "worker-id", workerPhaseWaitingForAgent)
-	w.RegistrationDeadline = &deadline
-	co := &v1alpha1.ClusterOrder{
-		ObjectMeta: metav1.ObjectMeta{Name: "caas-order", Namespace: "osac"},
-		Spec:       v1alpha1.ClusterOrderSpec{SupportsAutomaticCaaSEndpoints: true},
-		Status: v1alpha1.ClusterOrderStatus{
-			// The deadline was derived from ready prerequisites earlier; a later
-			// regression must not stop it counting and hold the host forever.
-			Conditions: []metav1.Condition{{
-				Type:   string(v1alpha1.ClusterOrderConditionManagementPublicationReady),
-				Status: metav1.ConditionFalse,
-			}},
-		},
-	}
-	r := &Reconciler{recorder: events.NewFakeRecorder(10), NetworkingProvisioningEnabled: true}
-	got := r.checkAgentRegistrationTimeout(context.Background(), co, []v1alpha1.WorkerStatus{w}, nil, deadline.Time)
-	Expect(got[0].Phase).To(Equal(workerPhaseFailed), "a stored deadline must expire without publication: %+v", got[0])
-	Expect(got[0].LastFailureReason).To(Equal(eventReasonAgentRegistrationTimeout))
-})
-
-// A proof read failure must not suspend a stored deadline: the worker would
-// otherwise stay WaitingForAgent and keep its host for as long as the read
-// keeps failing. Other workers must still get their proved extensions.
-var _ = It("enforces stored deadlines and keeps proved extensions when a proof read fails", func() {
-	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	r, co, worker, observation := workerNetworkProofFixture(now)
+// Reading network proof is a binding prerequisite, not a registration clock.
+// A missing proof must neither suspend expiry nor block a different worker.
+var _ = It("expires an attempt without network proof and leaves a fresh attempt waiting", func() {
+	now := time.Now().Truncate(time.Second)
+	r, co, fresh, observation := workerNetworkProofFixture(now)
 	co.Spec.SupportsAutomaticCaaSEndpoints = true
-	co.Status.Conditions = []metav1.Condition{{
-		Type:   string(v1alpha1.ClusterOrderConditionManagementPublicationReady),
-		Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(now),
-	}}
-	published := metav1.NewTime(now)
-	co.Status.APIDNSRecordsPublishedTime = &published
-	co.Status.Jobs = []v1alpha1.NetworkJobStatus{{
-		Task: "publish_public_dns_api", Manager: v1alpha1.NetworkJobManagerNone,
-		State: v1alpha1.NetworkJobStateSucceeded,
-	}}
-	expired := metav1.NewTime(time.Now().Add(-time.Minute))
-	blocked := newWorkerStatus("standard", "standard", "blocked", "unreadable-id", workerPhaseWaitingForAgent)
-	blocked.RegistrationDeadline = &expired
-	observation.gets[blocked.BareMetalInstance.ID] = bmiGetResult{err: errors.New("fulfillment unavailable")}
-	worker.Name = "ready-worker"
+	co.Status.Conditions = []metav1.Condition{{Type: string(v1alpha1.ClusterOrderConditionManagementPublicationReady),
+		Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(now)}}
+	fresh.AttemptStartedAt = &metav1.Time{Time: now}
 	r.recorder = events.NewFakeRecorder(10)
+	blocked := newWorkerStatus("standard", "standard", "blocked", "unreadable-id", workerPhaseWaitingForAgent)
+	origin := metav1.NewTime(now.Add(-61 * time.Minute))
+	blocked.AttemptStartedAt = &origin
+	observation.gets[blocked.BareMetalInstance.ID] = bmiGetResult{err: errors.New("fulfillment unavailable")}
 
-	got, res, err := r.reconcileObservedAgents(context.Background(), co,
-		[]v1alpha1.WorkerStatus{blocked, worker}, observation)
-	Expect(err).NotTo(HaveOccurred(), "the durable deadline boundary was lost to the proof error")
-	Expect(got[0].Phase).To(Equal(workerPhaseFailed), "proof failure suspended the stored deadline: %+v", got[0])
+	got, res, err := r.reconcileObservedAgents(context.Background(), co, []v1alpha1.WorkerStatus{blocked, fresh}, observation)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(got[0].Phase).To(Equal(workerPhaseFailed))
 	Expect(got[0].LastFailureReason).To(Equal(eventReasonAgentRegistrationTimeout))
-	Expect(got[1].RegistrationDeadline).NotTo(BeNil(), "one worker's proof failure starved another's extension")
-	Expect(res.RequeueAfter).To(Equal(workerBoundaryRequeue().RequeueAfter))
-})
-
-var _ = It("surfaces a proof read failure when no stored deadline expires", func() {
-	proofFailure := errors.New("fulfillment unavailable")
-	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	r, co, _, observation := workerNetworkProofFixture(now)
-	co.Spec.SupportsAutomaticCaaSEndpoints = true
-	co.Status.Conditions = []metav1.Condition{{
-		Type:   string(v1alpha1.ClusterOrderConditionManagementPublicationReady),
-		Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(now),
-	}}
-	future := metav1.NewTime(time.Now().Add(time.Hour))
-	w := newWorkerStatus("standard", "standard", "waiting", "unreadable-id", workerPhaseWaitingForAgent)
-	w.RegistrationDeadline = &future
-	observation.gets[w.BareMetalInstance.ID] = bmiGetResult{err: proofFailure}
-
-	got, _, err := r.reconcileObservedAgents(context.Background(), co, []v1alpha1.WorkerStatus{w}, observation)
-	Expect(err).To(MatchError(proofFailure), "a still-valid deadline must surface the read failure for retry")
-	Expect(got[0].Phase).To(Equal(workerPhaseWaitingForAgent))
+	Expect(got[1].Phase).To(Equal(workerPhaseWaitingForAgent))
+	Expect(got[1].RegistrationDeadline.Time).To(Equal(now.Add(time.Hour)))
+	Expect(res.RequeueAfter).To(Equal(agentRequeueInterval))
 })
 
 var _ = It("observes Agents before selecting slots and classifying stale ignition", func() {
@@ -770,36 +719,6 @@ var _ = It("keeps the reserved host when an observed Agent cannot bind before th
 	Expect(recorder.Events).To(HaveLen(1), "repeated observation re-emitted the stall event")
 })
 
-// Prerequisites that never become observable cannot be fixed by a replacement
-// either, so the host is retained and the stall is reported.
-var _ = It("stalls a worker whose prerequisites never became observable", func() {
-	fixed := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	co := &v1alpha1.ClusterOrder{
-		ObjectMeta: metav1.ObjectMeta{Name: "order", Namespace: "osac"},
-		Spec:       v1alpha1.ClusterOrderSpec{SupportsAutomaticCaaSEndpoints: true},
-	}
-	observation := indexWorkerBMIs(nil)
-	observation.agents = &unstructured.UnstructuredList{}
-	recorder := events.NewFakeRecorder(10)
-	r := &Reconciler{recorder: recorder, macResolver: func(context.Context, string) []string { return nil }}
-
-	recent := metav1.NewTime(fixed.Add(-agentPrerequisiteTimeout + time.Minute))
-	early := newWorkerStatus("standard", "standard", "worker", "worker-id", workerPhaseWaitingForAgent)
-	early.AttemptStartedAt = &recent
-	got := r.checkAgentRegistrationTimeout(context.Background(), co, []v1alpha1.WorkerStatus{early}, observation, fixed)
-	Expect(got[0].Phase).To(Equal(workerPhaseWaitingForAgent))
-	Expect(got[0].StallReason).To(BeEmpty(), "reported a stall before the safety cap: %+v", got[0])
-
-	late := newWorkerStatus("standard", "standard", "worker", "worker-id", workerPhaseWaitingForAgent)
-	stale := metav1.NewTime(fixed.Add(-agentPrerequisiteTimeout - time.Minute))
-	late.AttemptStartedAt = &stale
-	got = r.checkAgentRegistrationTimeout(context.Background(), co, []v1alpha1.WorkerStatus{late}, observation, fixed)
-	Expect(got[0].Phase).To(Equal(workerPhaseWaitingForAgent), "replaced a host that never had an Agent and no observable prerequisites: %+v", got[0])
-	Expect(got[0].StallReason).To(Equal(registrationReasonPrerequisitesNotObservable))
-	Expect(got[0].StalledSince).NotTo(BeNil())
-	Expect(got[0].LastFailureReason).To(BeEmpty(), "a stall is not a failure")
-})
-
 // The bound decides replacement, never the stall report: a worker that leaves
 // WaitingForAgent by binding must not keep a stale stall.
 var _ = It("clears a stall report once the worker leaves the waiting phase", func() {
@@ -821,9 +740,9 @@ var _ = It("clears a stall report once the worker leaves the waiting phase", fun
 // The only replacement case is a host that never presented itself.
 var _ = It("replaces the host when no Agent was observed before the bound", func() {
 	fixed := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	expired := metav1.NewTime(fixed.Add(-time.Minute))
+	start := metav1.NewTime(fixed.Add(-time.Hour))
 	w := newWorkerStatus("standard", "standard", "worker", "worker-id", workerPhaseWaitingForAgent)
-	w.RegistrationDeadline = &expired
+	w.AttemptStartedAt = &start
 	co := &v1alpha1.ClusterOrder{
 		ObjectMeta: metav1.ObjectMeta{Name: "order", Namespace: "osac"},
 		Spec:       v1alpha1.ClusterOrderSpec{SupportsAutomaticCaaSEndpoints: true},

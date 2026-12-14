@@ -14,6 +14,9 @@ import (
 	"github.com/osac-project/osac/osac-operator/api/v1alpha1"
 )
 
+// Previous operators could persist this reason; it must remain printable.
+const registrationReasonPrerequisitesNotObservable = "PrerequisitesNotObservable"
+
 var _ = Describe("FormatWorkersStalled", func() {
 	var stalledAt metav1.Time
 

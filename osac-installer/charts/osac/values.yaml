@@ -179,6 +179,9 @@ operator:
     controlPlaneStartingThreshold: "30m"
     workersJoiningThreshold: "20m"
     workersJoiningByInstanceType: {}
+  agentRegistration:
+    timeout: "60m"
+    timeoutByInstanceType: {}
   upgradeTimeouts:
     pending: "10m"
     controlPlane: "40m"

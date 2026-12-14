@@ -35,6 +35,16 @@ stall:
   workersJoiningThreshold: "20m"
   workersJoiningByInstanceType: {}
 
+# How long a bare-metal worker may wait for its Assisted Service Agent to
+# register. The window starts with the attempt, before BMI creation. If no
+# Agent is observed by the deadline, the attempt fails even when networking
+# is still pending. timeoutByInstanceType overrides the window per
+# worker instance type, for example physical profiles whose Metal3
+# inspection, provisioning and boot exceed the default.
+agentRegistration:
+  timeout: "60m"
+  timeoutByInstanceType: {}
+
 upgradeTimeouts:
   pending: "10m"
   controlPlane: "40m"

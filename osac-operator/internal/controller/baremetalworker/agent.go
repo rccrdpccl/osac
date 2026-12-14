@@ -34,16 +34,8 @@ const (
 	agentNodeSetLabel       = "osac.openshift.io/node-set"
 	agentUIDAnnotation      = "osac.openshift.io/agent-uid"
 
-	agentRegistrationTimeout = 30 * time.Minute
-	// A CaaS worker must not wait forever when network evidence never becomes
-	// observable. This safety cap is longer than the normal registration window;
-	// once prerequisites are observed, RegistrationDeadline remains authoritative.
-	agentPrerequisiteTimeout = 2 * agentRegistrationTimeout
-	agentRequeueInterval     = 30 * time.Second
+	agentRequeueInterval = 30 * time.Second
 
-	// registrationReasonPrerequisitesNotObservable reports a worker that kept its
-	// host because its prerequisites never became observable before the cap.
-	registrationReasonPrerequisitesNotObservable = "PrerequisitesNotObservable"
 	// registrationReasonBindingPrerequisitePrefix prefixes the gate that keeps an
 	// observed Agent unbound.
 	registrationReasonBindingPrerequisitePrefix = "BindingPrerequisiteUnmet:"
@@ -63,7 +55,7 @@ var agentGVK = schema.GroupVersionKind{
 }
 
 // reconcileObservedAgents performs Agent actions against the invocation snapshot:
-// it matches and binds unbound Agents, then enforces the registration timeout.
+// it enforces the attempt deadline, then matches and binds eligible Agents.
 // Phase projection already happened once in observeExistingWorkers; this stage
 // never re-derives phases from the Agent list, and after a bind or delete it
 // leaves further observation to the next explicit invocation. Status persistence
@@ -71,123 +63,24 @@ var agentGVK = schema.GroupVersionKind{
 func (r *Reconciler) reconcileObservedAgents(
 	ctx context.Context, co *v1alpha1.ClusterOrder, workers []v1alpha1.WorkerStatus, o *workerObservation,
 ) ([]v1alpha1.WorkerStatus, ctrl.Result, error) {
+	before := workers
 	workers = append([]v1alpha1.WorkerStatus(nil), workers...)
-	var proofErr error
-	expiryChanged := false
-	if co.Spec.SupportsAutomaticCaaSEndpoints {
-		changed := false
-		workers, changed, proofErr = r.extendRegistrationDeadlines(ctx, co, workers, o)
-		if proofErr != nil {
-			// Apply the stored bounds without an extension, so a persistent read
-			// failure cannot postpone the replacement decision or hide a stall.
-			// Agent matching still runs below: a failed proof read for one worker
-			// must not stop another worker's unambiguous Agent from binding.
-			var expired bool
-			workers, expired = r.expireWaitingWorkers(ctx, co, workers, o)
-			expiryChanged = expired
-			changed = changed || expired
-			if changed {
-				ctrllog.FromContext(ctx).Info(
-					"worker network proof failed; persisted progress before retry", "error", proofErr)
-			}
-		}
-		if changed {
-			return workers, workerBoundaryRequeue(), nil
-		}
-	}
-	// Apply the bounds before considering a newly arrived Agent, so a worker
-	// that has to be replaced is not bound in the same pass. A CaaS worker whose
-	// host presented an Agent is stalled rather than replaced, and its late
-	// registration stays eligible for approval below.
-	var expired bool
-	workers, expired = r.expireWaitingWorkers(ctx, co, workers, o)
-	expiryChanged = expiryChanged || expired
+	workers = r.checkAgentRegistrationTimeout(ctx, co, workers, o, time.Now())
 	if o.agents != nil {
 		beforeBind := append([]v1alpha1.WorkerStatus(nil), workers...)
-		if _, err := r.matchAndBindAgents(ctx, co, o.agents, workers, r.workerMACResolver(o), o); err != nil {
-			if expiryChanged || !workerSlicesEqual(beforeBind, workers) {
-				return workers, workerBoundaryRequeue(), nil
-			}
-			if proofErr != nil {
-				return nil, ctrl.Result{}, errors.Join(proofErr, err)
-			}
-			return nil, ctrl.Result{}, err
-		}
-		if !workerSlicesEqual(beforeBind, workers) {
+		_, err := r.matchAndBindAgents(ctx, co, o.agents, workers, r.workerMACResolver(o), o)
+		if !workerSlicesEqual(beforeBind, workers) || (err != nil && !workerSlicesEqual(before, workers)) {
+			// Persist progress even if another worker's bind failed.
 			return workers, workerBoundaryRequeue(), nil
 		}
-	}
-	workers, expired = r.expireWaitingWorkers(ctx, co, workers, o)
-	expiryChanged = expiryChanged || expired
-
-	if proofErr != nil {
-		if expiryChanged {
-			// Expiry in this pass must reach the status write; surface the read
-			// failure on the next invocation instead.
-			ctrllog.FromContext(ctx).Info(
-				"worker network proof failed; persisted progress before retry", "error", proofErr)
-			return workers, workerBoundaryRequeue(), nil
+		if err != nil {
+			return workers, ctrl.Result{}, err
 		}
-		// Nothing durable was recorded in this pass: surface the read failure so
-		// the reconcile is retried instead of silently reporting success.
-		return workers, ctrl.Result{}, proofErr
 	}
 	if countWorkersInPhase(workers, workerPhaseWaitingForAgent) > 0 {
 		return workers, ctrl.Result{RequeueAfter: agentRequeueInterval}, nil
 	}
 	return workers, ctrl.Result{}, nil
-}
-
-// extendRegistrationDeadlines starts the registration clock from currently
-// observed network prerequisites and records the resulting deadline on every
-// waiting worker. A proof read failure is returned alongside the workers so the
-// caller can still enforce stored deadlines instead of suspending expiry.
-func (r *Reconciler) extendRegistrationDeadlines(
-	ctx context.Context, co *v1alpha1.ClusterOrder, workers []v1alpha1.WorkerStatus, o *workerObservation,
-) ([]v1alpha1.WorkerStatus, bool, error) {
-	managementReady, managementOK := workerManagementPublicationReady(co)
-	var apiRecordsTime *time.Time
-	if r.NetworkingProvisioningEnabled && workerAPIRecordsPublished(co) {
-		published := co.Status.APIDNSRecordsPublishedTime.Time
-		apiRecordsTime = &published
-	}
-	changed := false
-	var firstProofErr error
-	for i := range workers {
-		w := &workers[i]
-		if !eligibleForAgentObservation(*w) || w.Phase != workerPhaseWaitingForAgent ||
-			w.BareMetalInstance.ID == "" || !managementOK {
-			continue
-		}
-		proof, ready, err := r.workerNetworkProof(ctx, co, *w, o)
-		if err != nil {
-			if firstProofErr == nil {
-				firstProofErr = err
-			}
-			continue
-		}
-		if !ready {
-			continue
-		}
-		deadline := registrationDeadline(*w, proof, managementReady, apiRecordsTime,
-			r.NetworkingProvisioningEnabled)
-		if deadline != nil && (w.RegistrationDeadline == nil || deadline.After(w.RegistrationDeadline.Time)) {
-			w.RegistrationDeadline = deadline
-			changed = true
-		}
-	}
-	return workers, changed, firstProofErr
-}
-
-// expireWaitingWorkers applies the registration bounds and reports whether any
-// waiting worker changed. The comparison snapshot lives here so a bound transition
-// is still persisted when a later stage of the pass fails.
-func (r *Reconciler) expireWaitingWorkers(
-	ctx context.Context, co *v1alpha1.ClusterOrder, workers []v1alpha1.WorkerStatus, o *workerObservation,
-) ([]v1alpha1.WorkerStatus, bool) {
-	before := append([]v1alpha1.WorkerStatus(nil), workers...)
-	workers = r.checkAgentRegistrationTimeout(ctx, co, workers, o, time.Now())
-	return workers, !workerSlicesEqual(before, workers)
 }
 
 // observeAgentReadiness reports an actual Binding -> Ready transition from the
@@ -564,8 +457,7 @@ func isCAPAgentWorkerBinding(agent *unstructured.Unstructured, co *v1alpha1.Clus
 // host cannot satisfy a binding prerequisite. now is captured at the orchestration
 // boundary and passed in for deterministic policy evaluation. Emitting a VM worker
 // or an ID-less reservation is not eligible, so it is never bounded.
-// A stored RegistrationDeadline is authoritative: it was derived from the observed
-// publication prerequisites, so it keeps counting even if they later regress.
+// The durable attempt start is the only clock origin, including after an upgrade.
 func (r *Reconciler) checkAgentRegistrationTimeout(
 	ctx context.Context, co *v1alpha1.ClusterOrder, workers []v1alpha1.WorkerStatus,
 	o *workerObservation, now time.Time,
@@ -580,25 +472,21 @@ func (r *Reconciler) checkAgentRegistrationTimeout(
 			clearWorkerStall(w)
 			continue
 		}
-		prerequisitesNeverObservable := false
-		var deadline time.Time
+		if w.AttemptStartedAt.IsZero() {
+			// The observation stage backfills older workers before expiry is evaluated.
+			clearWorkerStall(w)
+			continue
+		}
+		window := r.agentRegistrationTimeouts.forWorker(w.InstanceType)
+		deadline := w.AttemptStartedAt.Add(window)
 		if co.Spec.SupportsAutomaticCaaSEndpoints {
-			if w.RegistrationDeadline == nil {
-				if w.AttemptStartedAt == nil {
-					clearWorkerStall(w)
-					continue
-				}
-				deadline = w.AttemptStartedAt.Add(agentPrerequisiteTimeout)
-				prerequisitesNeverObservable = true
-			} else {
-				deadline = w.RegistrationDeadline.Time
+			// Keep the existing status field accurate, including for attempts that
+			// already had a later networking-based deadline. metav1.Time serializes
+			// to whole seconds; enforce the unrounded deadline below.
+			stamp := metav1.NewTime(deadline.Truncate(time.Second))
+			if !w.RegistrationDeadline.Equal(&stamp) {
+				w.RegistrationDeadline = &stamp
 			}
-		} else {
-			if w.AttemptStartedAt == nil {
-				clearWorkerStall(w)
-				continue
-			}
-			deadline = w.AttemptStartedAt.Add(agentRegistrationTimeout)
 		}
 		if now.Before(deadline) {
 			clearWorkerStall(w)
@@ -612,19 +500,16 @@ func (r *Reconciler) checkAgentRegistrationTimeout(
 			}
 			observed = associations[w.Name].state != agentAbsent
 		}
-		if co.Spec.SupportsAutomaticCaaSEndpoints && (observed || prerequisitesNeverObservable) {
-			reason := registrationReasonPrerequisitesNotObservable
-			if observed {
-				reason = registrationReasonBindingPrerequisitePrefix +
-					bindingPrerequisiteReason(co, *w, associations[w.Name], r.NetworkingProvisioningEnabled)
-			}
+		if co.Spec.SupportsAutomaticCaaSEndpoints && observed {
+			reason := registrationReasonBindingPrerequisitePrefix +
+				bindingPrerequisiteReason(co, *w, associations[w.Name], r.NetworkingProvisioningEnabled)
 			r.markWorkerRegistrationStalled(ctx, co, w, reason, now)
 			continue
 		}
 		w.Phase = workerPhaseFailed
 		clearWorkerStall(w)
 		w.LastFailureReason = eventReasonAgentRegistrationTimeout
-		w.LastFailureMessage = fmt.Sprintf("no agent registered within %s", agentRegistrationTimeout)
+		w.LastFailureMessage = fmt.Sprintf("no agent registered within %s", window)
 		if r.NetworkingProvisioningEnabled && w.RegistryAccessReady != nil && w.RegistryAccessReady.Status == metav1.ConditionFalse &&
 			w.RegistryAccessReady.Reason == "ProbePending" {
 			w.LastFailureReason = eventReasonRegistryAccessTimeout
@@ -650,7 +535,7 @@ func (r *Reconciler) checkAgentRegistrationTimeout(
 func (r *Reconciler) observedAgentAssociations(
 	ctx context.Context, co *v1alpha1.ClusterOrder, workers []v1alpha1.WorkerStatus, o *workerObservation,
 ) map[string]agentAssociation {
-	if o == nil || o.agents == nil {
+	if o == nil || o.agents == nil || len(o.agents.Items) == 0 {
 		return nil
 	}
 	associations := matchUnboundAgents(ctx, co, o.agents.Items, workers, r.workerMACResolver(o))

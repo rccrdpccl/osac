@@ -490,6 +490,7 @@ _LIB_OPEN_SCHEMA_MAPS=(
     aap.instanceGroups.networkFulfillment.secret
     metering.prometheusRule.labels
     metering.serviceMonitor.labels
+    operator.agentRegistration.timeoutByInstanceType
     operator.fabricDomainInventory
     operator.networkManagers.fabricManagers
     operator.networkManagers.k8sManagers

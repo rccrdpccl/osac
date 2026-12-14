@@ -67,6 +67,11 @@ type Reconciler struct {
 	registryProbeGuestResolver registryprobe.GuestResolver
 	// NetworkingProvisioningEnabled reflects global.networking.provisioningEnabled.
 	NetworkingProvisioningEnabled bool
+	// agentRegistrationTimeouts bounds how long a worker may wait for its
+	// Assisted Service Agent to register, with optional per-instance-type
+	// overrides for instance profiles whose provisioning and boot exceed the
+	// default window.
+	agentRegistrationTimeouts agentRegistrationTimeouts
 	// WorkerNetworkConfigGate prevents Assisted from approving a CaaS Agent until
 	// its MAC-driven NMStateConfig exists.
 	WorkerNetworkConfigGate bool
@@ -98,6 +103,7 @@ func NewReconciler(
 		clusterOrderNamespace:         clusterOrderNamespace,
 		networkingNamespace:           clusterOrderNamespace,
 		NetworkingProvisioningEnabled: true,
+		agentRegistrationTimeouts:     defaultAgentRegistrationTimeouts(),
 	}
 	return r
 }

@@ -567,23 +567,19 @@ type WorkerStatus struct {
 
 	// AttemptStartedAt is the durable start of the current provisioning attempt.
 	// It is recorded before the first BMI Create and survives lost acknowledgements.
-	// AgentRegistrationTimeout uses RegistrationDeadline instead, because its clock
-	// starts only after the networking prerequisites have been observed. It bounds
-	// the prerequisites that never became observable.
+	// The Agent registration window runs from this timestamp for every attempt.
 	// +kubebuilder:validation:Optional
 	AttemptStartedAt *metav1.Time `json:"attemptStartedAt,omitempty"`
 
-	// RegistrationDeadline is the persisted Agent registration deadline derived
-	// from network handoff, management publication, and API DNS publication. A
-	// stored deadline is authoritative and monotonic; it expires the host only
-	// when no Agent was observed for this worker.
+	// RegistrationDeadline reports the attempt start plus the configured registration
+	// window for a CaaS worker. Network readiness does not extend the deadline.
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:Format=date-time
 	RegistrationDeadline *metav1.Time `json:"registrationDeadline,omitempty"`
 
 	// StallReason records why this waiting worker exceeded its registration bound
-	// without being replaced (for example BindingPrerequisiteUnmet:RegistryProbePending
-	// or PrerequisitesNotObservable). It is empty unless the worker is stalled,
+	// without being replaced (for example BindingPrerequisiteUnmet:RegistryProbePending).
+	// It is empty unless the worker is stalled,
 	// and the phase stays WaitingForAgent so the reserved host is retained.
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:MaxLength=128

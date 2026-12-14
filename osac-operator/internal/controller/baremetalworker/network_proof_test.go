@@ -180,25 +180,6 @@ var _ = It("requires handoff and an accepted lease before worker binding", func(
 	Expect(proof.bindingReady).To(BeFalse(), "mismatched accepted lease MAC unexpectedly became bindable")
 })
 
-var _ = It("uses the latest publication evidence for the registration deadline", func() {
-	networkReady := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	managementReady := networkReady.Add(5 * time.Minute)
-	apiPublished := networkReady.Add(10 * time.Minute)
-	worker := v1alpha1.WorkerStatus{}
-	evidence := workerNetworkProof{networkReadyAt: networkReady, provisionReady: networkReady}
-	deadline := registrationDeadline(worker, evidence, managementReady, &apiPublished, true)
-	want := metav1.NewTime(apiPublished.Add(agentRegistrationTimeout))
-	Expect(deadline).NotTo(BeNil())
-	Expect(deadline.Equal(&want)).To(BeTrue())
-
-	// The provider-networking-disabled path uses provision completion and
-	// management publication; it does not require API DNS publication.
-	disabledDeadline := registrationDeadline(worker, evidence, managementReady, nil, false)
-	disabledWant := metav1.NewTime(managementReady.Add(agentRegistrationTimeout))
-	Expect(disabledDeadline).NotTo(BeNil())
-	Expect(disabledDeadline.Equal(&disabledWant)).To(BeTrue())
-})
-
 var _ = It("requires successful API DNS publication evidence before binding", func() {
 	published := metav1.NewTime(time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC))
 	co := &v1alpha1.ClusterOrder{}
@@ -358,9 +339,9 @@ var _ = It("keeps binding other workers after a worker-specific probe error", fu
 	observation.byID[bmiB] = bmi
 	observation.networkAttachments[bmiB] = attachment
 
-	deadline := metav1.NewTime(time.Now().Add(time.Hour))
-	workerA.RegistrationDeadline = &deadline
-	workerB.RegistrationDeadline = &deadline
+	started := metav1.Now()
+	workerA.AttemptStartedAt = &started
+	workerB.AttemptStartedAt = &started
 
 	agentA := workerProofAgent(proofMAC, proofLease)
 	agentA.SetGroupVersionKind(agentGVK)
@@ -470,9 +451,9 @@ var _ = It("keeps recording other workers when an Agent read fails", func() {
 	observation.byID[bmiB] = bmi
 	observation.networkAttachments[bmiB] = attachment
 
-	deadline := metav1.NewTime(time.Now().Add(time.Hour))
-	workerA.RegistrationDeadline = &deadline
-	workerB.RegistrationDeadline = &deadline
+	started := metav1.Now()
+	workerA.AttemptStartedAt = &started
+	workerB.AttemptStartedAt = &started
 
 	agentA := workerProofAgent(proofMAC, proofLease)
 	agentA.SetGroupVersionKind(agentGVK)
@@ -598,17 +579,25 @@ var _ = It("binds a healthy worker while another worker's network proof read fai
 	proofFailure := status.Error(codes.Unavailable, "proof read failed")
 	observation.gets[bmiA] = bmiGetResult{err: proofFailure}
 
-	deadline := metav1.NewTime(time.Now().Add(time.Hour))
-	workerA.RegistrationDeadline = &deadline
-	workerB.RegistrationDeadline = &deadline
+	started := metav1.Now()
+	workerA.AttemptStartedAt = &started
+	workerB.AttemptStartedAt = &started
 
+	// Network proof is read for binding, not for extending a deadline. Give
+	// worker A a candidate so its proof failure exercises the real bind path.
+	candidateA := workerProofAgent(proofMAC, proofLease)
+	candidateA.SetGroupVersionKind(agentGVK)
+	candidateA.SetName("agent-a")
+	candidateA.SetNamespace(co.Namespace)
+	candidateA.SetUID("agent-a-uid")
+	candidateA.SetLabels(map[string]string{clusterOrderLabel: co.Name})
 	agent := workerProofAgent(macB, leaseB)
 	agent.SetGroupVersionKind(agentGVK)
 	agent.SetName("agent-b")
 	agent.SetNamespace(co.Namespace)
 	agent.SetUID("agent-b-uid")
 	agent.SetLabels(map[string]string{clusterOrderLabel: co.Name})
-	observation.agents = &unstructured.UnstructuredList{Items: []unstructured.Unstructured{*agent}}
+	observation.agents = &unstructured.UnstructuredList{Items: []unstructured.Unstructured{*candidateA, *agent}}
 
 	kube := clientfake.NewClientBuilder().WithObjects(agent).Build()
 	r.Client = kube

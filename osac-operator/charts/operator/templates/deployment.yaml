@@ -89,6 +89,14 @@ spec:
           - name: OSAC_CLUSTER_WORKERS_JOINING_STALL_THRESHOLD_OVERRIDES
             value: {{ .Values.stall.workersJoiningByInstanceType | toJson | quote }}
           {{- end }}
+          {{- if .Values.agentRegistration.timeout }}
+          - name: OSAC_CLUSTER_WORKERS_AGENT_REGISTRATION_TIMEOUT
+            value: {{ .Values.agentRegistration.timeout | quote }}
+          {{- end }}
+          {{- if .Values.agentRegistration.timeoutByInstanceType }}
+          - name: OSAC_CLUSTER_WORKERS_AGENT_REGISTRATION_TIMEOUT_OVERRIDES
+            value: {{ .Values.agentRegistration.timeoutByInstanceType | toJson | quote }}
+          {{- end }}
           - name: OSAC_CLUSTER_UPGRADE_PENDING_TIMEOUT
             value: {{ .Values.upgradeTimeouts.pending | quote }}
           - name: OSAC_CLUSTER_UPGRADE_CONTROL_PLANE_TIMEOUT
